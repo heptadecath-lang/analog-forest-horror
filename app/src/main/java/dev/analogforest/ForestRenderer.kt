@@ -48,6 +48,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     // building materials (albedo+rough, normal) indexed by Building.MAT_*, plus mold
     private val buildA = IntArray(Building.MATS); private val buildN = IntArray(Building.MATS)
     private var moldA = 0; private var moldN = 0
+    private var plaster2A = 0; private var plaster2N = 0
     private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f)
     private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f)
 
@@ -95,7 +96,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
         for (p in listOf(pTerrain, pBark, pFoliage, pBuild)) {
             p.use()
-            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4)
+            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4); p.i("uAlbC", 5); p.i("uNorC", 6)
         }
         for (p in listOf(pDepth, pDepthI)) { p.use(); p.i("uAlpha", 0) }
         pDust.use(); pDust.i("uShadow", 4)
@@ -126,6 +127,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val names = arrayOf("concrete", "plaster", "wood", "metal")
         for (m in 0 until Building.MATS) { val t = Textures.pbr(ctx, names[m], 3 + m); buildA[m] = t.first; buildN[m] = t.second }
         val mo = Textures.pbr(ctx, "mold", 7); moldA = mo.first; moldN = mo.second
+        val p2 = Textures.pbr(ctx, "plaster2", 4); plaster2A = p2.first; plaster2N = p2.second
 
         // dust
         val r = Random(3)
@@ -382,6 +384,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pBuild.f("uMold", moldAmount[m])
             pBuild.f2("uTexScale", matScale[m], 0.45f)
             tex(0, buildA[m]); tex(1, buildN[m])
+            val plaster = m == Building.MAT_PLASTER
+            pBuild.f("uSecond", if (plaster) 1f else 0f)
+            tex(5, if (plaster) plaster2A else buildA[m]); tex(6, if (plaster) plaster2N else buildN[m])
             mesh.draw()
         }
 

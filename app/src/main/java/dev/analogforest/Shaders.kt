@@ -69,6 +69,9 @@ uniform sampler2D uAlbA;
 uniform sampler2D uNorA;
 uniform sampler2D uAlbB;
 uniform sampler2D uNorB;
+uniform sampler2D uAlbC;
+uniform sampler2D uNorC;
+uniform float uSecond;
 uniform sampler2DShadow uShadow;
 uniform mat4 uLightVP;
 uniform vec3 uCam;
@@ -169,20 +172,38 @@ void main(){
   rough = a.a;
   N = perturb(Ng, vWorld, g1, tn);
 #elif defined(MODE_BUILDING)
-  // uAlbA/uNorA: material, uAlbB/uNorB: mold. UVs are in metres.
+  // uAlbA/uNorA: material, uAlbB/uNorB: mold (tinted below), uAlbC/uNorC: second plaster layer. UVs are in metres.
   vec2 uv = vUv * uTexScale.x;
-  vec4 a = texture(uAlbA, uv);
-  vec3 tn = texture(uNorA, uv).xyz * 2.0 - 1.0;
+  // anti-tiling: a second sample at another scale, blended by low-frequency noise
+  vec2 uv2 = vUv * (uTexScale.x * 0.57) + vec2(0.37, 0.83);
+  float tt = smoothstep(0.30, 0.70, vnoise(vWorld.xz * 0.23 + vec2(vWorld.y * 0.31, 0.0)));
+  vec4 a = mix(texture(uAlbA, uv), texture(uAlbA, uv2), tt);
+  vec3 tn = mix(texture(uNorA, uv).xyz, texture(uNorA, uv2).xyz, tt) * 2.0 - 1.0;
   float hgt = vWorld.y - uFloorY;
+  if (uSecond > 0.5) {
+    float pm = smoothstep(0.40, 0.62, vnoise(vWorld.xz * 0.45 + vec2(vWorld.y * 0.2 + 7.0, 3.0)));
+    vec2 cuv = vUv * (uTexScale.x * 1.07) + vec2(0.13, 0.41);
+    a = mix(a, texture(uAlbC, cuv), pm);
+    tn = mix(tn, texture(uNorC, cuv).xyz * 2.0 - 1.0, pm);
+  }
   float mn = vnoise(vWorld.xz * 0.9 + vec2(vWorld.y * 0.7, 3.1)) * 0.7 + vnoise(vWorld.xz * 3.7 - vWorld.y * 2.1) * 0.3;
   float m = uMold * smoothstep(0.42, 0.68, mn + (1.0 - smoothstep(0.0, 1.6, hgt)) * 0.35 - smoothstep(2.0, 3.5, hgt) * 0.25);
   if (m > 0.001) {
     vec2 muv = vUv * uTexScale.y;
     vec4 b = texture(uAlbB, muv);
-    vec3 tb = texture(uNorB, muv).xyz * 2.0 - 1.0;
-    a = mix(a, b, m);
-    tn = mix(tn, tb, m);
+    vec3 tm = texture(uNorB, muv).xyz * 2.0 - 1.0;
+    float ml = dot(b.rgb, vec3(0.30, 0.59, 0.11));
+    vec3 mc = vec3(0.30, 0.42, 0.20) * ml * 0.8 + vec3(0.003, 0.005, 0.002);
+    a = vec4(mix(a.rgb, mc, m * 0.85), mix(a.a, b.a, m));
+    tn = mix(tn, tm, m * 0.6);
   }
+  // water streaks running down from the roofline and dirt in the splash zone
+  float along = vWorld.x + vWorld.z;
+  float streak = vnoise(vec2(along * 2.3, vWorld.y * 0.16 + 1.7)) * 0.65 + vnoise(vec2(along * 8.0, vWorld.y * 0.35)) * 0.35;
+  float stain = smoothstep(0.50, 0.82, streak) * smoothstep(0.6, 2.6, hgt);
+  float grime = mix(0.55, 1.0, smoothstep(0.0, 0.9, hgt));
+  a.rgb *= (1.0 - 0.5 * stain) * grime;
+  tn.xy *= 1.5;   // stronger relief so cracks and flaking read in the grazing flashlight
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, uv, tn);
