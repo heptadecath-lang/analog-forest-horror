@@ -15,6 +15,7 @@ import android.view.WindowManager
 class MainActivity : Activity(), SensorEventListener {
     private lateinit var game: Game
     private lateinit var view: GameView
+    private var started = false
     private lateinit var sm: SensorManager
     private var gyro: Sensor? = null
     private var lastTs = 0L
@@ -22,16 +23,26 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        CrashLog.install(this)
+        sm = getSystemService(SENSOR_SERVICE) as SensorManager
+        gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        if (!CrashLog.showIfAny(this) { startGame(); resumeGame() }) startGame()
+    }
+
+    private fun startGame() {
         game = Game()
         view = GameView(this, game)
         setContentView(view)
-        sm = getSystemService(SENSOR_SERVICE) as SensorManager
-        gyro = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+        started = true
         hideUi()
     }
 
     override fun onResume() {
         super.onResume()
+        if (started) resumeGame()
+    }
+
+    private fun resumeGame() {
         view.onResume()
         game.audio.start()
         lastTs = 0L
@@ -41,6 +52,7 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onPause() {
         super.onPause()
+        if (!started) return
         sm.unregisterListener(this)
         game.audio.stop()
         view.onPause()
@@ -59,13 +71,14 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-            if (event?.repeatCount == 0) game.requestToggle()
+            if (started && event?.repeatCount == 0) game.requestToggle()
             return true
         }
         return super.onKeyDown(keyCode, event)
     }
 
     override fun onSensorChanged(e: SensorEvent) {
+        if (!started) return
         if (lastTs == 0L) { lastTs = e.timestamp; return }
         val dt = (e.timestamp - lastTs) * 1e-9f
         lastTs = e.timestamp

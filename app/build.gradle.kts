@@ -26,3 +26,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     androidResources { noCompress += listOf("jpg", "png") }
 }
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}

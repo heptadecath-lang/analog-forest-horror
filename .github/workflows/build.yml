@@ -20,10 +20,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
-      - name: Assemble debug APK
+      - name: Unit tests (world generation on the JVM) + assemble debug APK
         run: |
           set -o pipefail
-          gradle --no-daemon assembleDebug 2>&1 | tee build.log
+          gradle --no-daemon testDebugUnitTest assembleDebug 2>&1 | tee build.log
       - uses: actions/upload-artifact@v4
         with:
           name: analog-forest-debug-apk
@@ -45,7 +45,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/diag
-          { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" build.log | head -80; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt
+          { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT|Exception|at dev\\.analogforest" build.log | head -80; echo "--- unit test failures ---"; cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -A25 "<failure" | head -120; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt
           cp -r app/src/main/assets/tex /tmp/diag/tex-list 2>/dev/null || true
           ls -la app/src/main/assets/tex > /tmp/diag/tex-files.txt 2>&1 || true
           rm -rf /tmp/diag/tex-list
