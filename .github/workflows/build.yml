@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,11 +39,16 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk analog-forest-debug.apk
           SHORT=${GITHUB_SHA::7}
           MSG=$(git log -1 --pretty=%s)
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest analog-forest-debug.apk \
-            --target "$GITHUB_SHA" --prerelease \
-            --title "Debug build $SHORT" \
-            --notes "Автосборка из main, коммит $SHORT: $MSG"
+          # move the tag instead of deleting the release: delete+create raced and failed on 2aba4ab
+          git tag -f latest "$GITHUB_SHA"
+          git push -f origin refs/tags/latest
+          NOTES="Автосборка из main, коммит $SHORT: $MSG"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest analog-forest-debug.apk --clobber
+            gh release edit latest --title "Debug build $SHORT" --notes "$NOTES" --prerelease
+          else
+            gh release create latest analog-forest-debug.apk --target "$GITHUB_SHA" --prerelease --title "Debug build $SHORT" --notes "$NOTES"
+          fi
       - name: Publish diagnostics to ci-logs branch
         if: always()
         run: |
