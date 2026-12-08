@@ -131,7 +131,7 @@ class GunshotSceneTest {
         assertFalse(s.dustAlive())
         // the very first chips are thrown out, not dropped: some travelled more than 1 m from the wall
         val far = s.shards.count { hypot(it.x - s.impact.x, it.z - s.impact.z) > 1f }
-        assertTrue("only $far chips flew > 1 m", far > 8)
+        assertTrue("only $far chips flew > 1 m", far > 3)
     }
 
     @Test
@@ -153,6 +153,20 @@ class GunshotSceneTest {
             val d = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
             assertTrue("clouds must be back to front", d <= prev + 1e-3f); prev = d
             assertTrue(clouds[i * 8 + 5] in 0f..1f)
+        }
+    }
+
+    @Test
+    fun particleBudgetStaysWithinOneHundred() {
+        assertTrue(GunshotScene.BIG + GunshotScene.SMALL + GunshotScene.CLOUDS + GunshotScene.MOTES + GunshotScene.DROPS <= 100)
+        val s = scene()
+        assertEquals(0, s.particleCount())
+        s.update(0.016f, s.zoneX, s.zoneZ)
+        assertTrue("alive at the shot: ${s.particleCount()}", s.particleCount() in 1..GunshotScene.MAX_PARTICLES)
+        var t = 0f
+        while (t < 6f) {
+            s.update(0.016f, s.zoneX, s.zoneZ); t += 0.016f
+            assertTrue(s.particleCount() <= GunshotScene.MAX_PARTICLES)
         }
     }
 }

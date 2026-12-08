@@ -43,14 +43,22 @@ class GunshotScene(
         const val MUZZLE_LX = 2.4f
         const val MUZZLE_LY = 1.45f
         const val MUZZLE_LZ = 1.4f
-        const val BIG = 26
-        const val SMALL = 130
-        const val CLOUDS = 14
-        const val MOTES = 220
+        // Particle budget for a mid-range phone (Adreno 618): everything that exists at once stays within 100.
+        const val BIG = 10
+        const val SMALL = 28
+        const val CLOUDS = 8
+        const val MOTES = 24
+        const val DROPS = 30
+        const val MAX_PARTICLES = 100
         const val G = 9.81f
     }
 
     private val rnd = Random(seed)
+
+    // building frame axes (exX, exZ, ezX, ezZ): the simulation converts world <-> local inline, without Pair garbage
+    private val ax = b.localAxes()
+    private var cx = 0f
+    private var cz = 0f
 
     /** Trigger centre (world XZ). */
     val zoneX: Float
@@ -104,6 +112,7 @@ class GunshotScene(
     val motes = ArrayList<Mote>()
 
     init {
+        check(BIG + SMALL + CLOUDS + MOTES + DROPS <= MAX_PARTICLES) { "particle budget exceeded" }
         val (zx, zz) = b.toWorldXZ(ZONE_LX, ZONE_LZ)
         zoneX = zx; zoneZ = zz
         impact = b.worldPos(IMPACT_LX, IMPACT_LY, WALL_Z)
@@ -224,7 +233,7 @@ class GunshotScene(
     private fun spawnDust() {
         for (i in 0 until CLOUDS) {
             val life = GunshotTimings.DUST_LIFE * (0.82f + 0.18f * rnd.nextFloat())
-            val c = Puff(0.25f + rnd.nextFloat() * 0.25f, 0.9f + rnd.nextFloat() * 0.9f, 0.45f + rnd.nextFloat() * 0.35f, life,
+            val c = Puff(0.32f + rnd.nextFloat() * 0.3f, 1.3f + rnd.nextFloat() * 1.1f, 0.5f + rnd.nextFloat() * 0.3f, life,
                 rnd.nextFloat() * 6.2831853f, (rnd.nextFloat() - 0.5f) * 0.6f, rnd.nextInt(3))
             val o = b.worldPos(IMPACT_LX + (rnd.nextFloat() - 0.5f) * 0.6f, IMPACT_LY + (rnd.nextFloat() - 0.5f) * 0.6f, WALL_Z - 0.05f)
             c.x = o.x; c.y = o.y; c.z = o.z
@@ -234,7 +243,7 @@ class GunshotScene(
             puffs.add(c)
         }
         for (i in 0 until MOTES) {
-            val m = Mote(0.014f + rnd.nextFloat() * 0.04f, GunshotTimings.DUST_LIFE * (0.6f + 0.4f * rnd.nextFloat()), rnd.nextFloat() * 50f)
+            val m = Mote(0.02f + rnd.nextFloat() * 0.05f, GunshotTimings.DUST_LIFE * (0.6f + 0.4f * rnd.nextFloat()), rnd.nextFloat() * 50f)
             val o = b.worldPos(IMPACT_LX + (rnd.nextFloat() - 0.5f) * 0.9f, IMPACT_LY + (rnd.nextFloat() - 0.5f) * 0.9f, WALL_Z - 0.05f)
             m.x = o.x; m.y = o.y; m.z = o.z
             val d = coneDir(100f)
@@ -247,17 +256,20 @@ class GunshotScene(
     // ---------------------------------------------------------------- simulation
 
     private fun step(dt: Float) {
-        for (s in shards) stepShard(s, dt)
+        for (i in 0 until shards.size) stepShard(shards[i], dt)
         val t = age
-        for (c in puffs) {
-            val dr = exp(-dt * 2.0f)
+        if (t >= GunshotTimings.DUST_LIFE) return   // clouds and motes have faded out, nothing left to move
+        val dr = exp(-dt * 2.0f)
+        for (i in 0 until puffs.size) {
+            val c = puffs[i]
             c.vx *= dr; c.vz *= dr; c.vy = c.vy * dr + 0.03f * dt
             c.x += c.vx * dt; c.y += c.vy * dt; c.z += c.vz * dt
-            confine(c.x, c.z).let { c.x = it.first; c.z = it.second }
+            if (confine(c.x, c.z)) { c.x = cx; c.z = cz }
         }
-        for (m in motes) {
-            val dr = exp(-dt * 1.4f)
-            m.vx *= dr; m.vz *= dr; m.vy *= dr
+        val dm = exp(-dt * 1.4f)
+        for (i in 0 until motes.size) {
+            val m = motes[i]
+            m.vx *= dm; m.vz *= dm; m.vy *= dm
             // slow turbulence, then a gentle sinking as the air calms
             val k = t * 0.9f + m.phase
             m.vx += (Noise.value(k, 1f) - 0.5f) * 0.5f * dt
@@ -266,25 +278,35 @@ class GunshotScene(
             m.x += m.vx * dt; m.y += m.vy * dt; m.z += m.vz * dt
             val ry = restY(m.x, m.z) + 0.006f
             if (m.y < ry) { m.y = ry; m.vy = 0f }
-            confine(m.x, m.z).let { m.x = it.first; m.z = it.second }
+            if (confine(m.x, m.z)) { m.x = cx; m.z = cz }
         }
     }
 
     /** Height of whatever lies on the floor at (wx, wz): the left room has floor planks 3.5 cm proud of the slab. */
     fun restY(wx: Float, wz: Float): Float {
-        val (lx, lz) = b.toLocal(wx, wz)
+        val dx = wx - b.ox; val dz = wz - b.oz
+        val lx = dx * ax[0] + dz * ax[1]
+        val lz = dx * ax[2] + dz * ax[3]
         val planks = lx < 0.85f && lx > -Building.HL + 0.2f && lz > -Building.HD + 0.15f && lz < Building.HD - 0.15f
         return floorY + (if (planks) 0.039f else 0.004f)
     }
 
-    /** Keeps particles inside the room they were born in: back wall and the partition on the right. */
-    private fun confine(wx: Float, wz: Float): Pair<Float, Float> {
-        val (lx, lz) = b.toLocal(wx, wz)
+    /**
+     * Keeps particles inside the room they were born in: back wall and the partition on the right. Returns true and
+     * leaves the corrected world position in (cx, cz) when the point had to move.
+     */
+    private fun confine(wx: Float, wz: Float): Boolean {
+        val dx = wx - b.ox; val dz = wz - b.oz
+        val lx = dx * ax[0] + dz * ax[1]
+        val lz = dx * ax[2] + dz * ax[3]
         var x = lx; var z = lz
         if (z > WALL_Z - 0.01f) z = WALL_Z - 0.01f
         if (x > 0.86f && x < 1.2f && (z > 1.85f || z < 0.85f)) x = 0.86f
         if (x < -Building.HL + 0.15f) x = -Building.HL + 0.15f
-        return if (x == lx && z == lz) Pair(wx, wz) else b.toWorldXZ(x, z)
+        if (x == lx && z == lz) return false
+        cx = b.ox + ax[0] * x + ax[2] * z
+        cz = b.oz + ax[1] * x + ax[3] * z
+        return true
     }
 
     private fun stepShard(s: Shard, dt: Float) {
@@ -293,7 +315,7 @@ class GunshotScene(
         val drag = exp(-dt * (if (s.big) 0.25f else 0.9f))
         s.vx *= drag; s.vz *= drag
         s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt
-        confine(s.x, s.z).let { (nx, nz) -> if (nx != s.x || nz != s.z) { s.vx *= -0.3f; s.vz *= -0.3f; s.x = nx; s.z = nz } }
+        if (confine(s.x, s.z)) { s.vx *= -0.3f; s.vz *= -0.3f; s.x = cx; s.z = cz }
         val rest = restY(s.x, s.z)
         if (s.y <= rest) {
             s.y = rest
@@ -343,13 +365,17 @@ class GunshotScene(
 
     // ---------------------------------------------------------------- render data
 
+    /** Everything that is simulated at the same time; never above MAX_PARTICLES. */
+    fun particleCount(): Int = shards.size + puffs.size + motes.size
+
     /** True while there is anything left to draw besides the permanent blood and plaster. */
     fun dustAlive(): Boolean = fired && age < GunshotTimings.DUST_LIFE
 
     /** Shard instances: 12 floats each: pos.xyz size | quat xyzw | cell seed 0 0. Returns the count. */
     fun shardData(out: FloatArray, big: Boolean): Int {
         var n = 0
-        for (s in shards) {
+        for (i in 0 until shards.size) {
+            val s = shards[i]
             if (s.big != big) continue
             val o = n * 12
             if (o + 12 > out.size) break
@@ -361,15 +387,28 @@ class GunshotScene(
         return n
     }
 
+    private val sortIdx = IntArray(CLOUDS)
+    private val sortD = FloatArray(CLOUDS)
+
     /** Billboard instances: 8 floats each: pos.xyz size | angle alpha cell seed. Clouds are sorted back to front. */
     fun cloudData(out: FloatArray, camX: Float, camY: Float, camZ: Float): Int {
         if (!dustAlive()) return 0
-        val order = puffs.indices.sortedByDescending { i ->
+        val cnt = puffs.size
+        for (i in 0 until cnt) {
             val c = puffs[i]
-            (c.x - camX) * (c.x - camX) + (c.y - camY) * (c.y - camY) + (c.z - camZ) * (c.z - camZ)
+            sortIdx[i] = i
+            sortD[i] = (c.x - camX) * (c.x - camX) + (c.y - camY) * (c.y - camY) + (c.z - camZ) * (c.z - camZ)
+        }
+        // insertion sort, farthest first (8 elements, no allocation)
+        for (i in 1 until cnt) {
+            val ki = sortIdx[i]; val kd = sortD[i]
+            var j = i - 1
+            while (j >= 0 && sortD[j] < kd) { sortD[j + 1] = sortD[j]; sortIdx[j + 1] = sortIdx[j]; j-- }
+            sortD[j + 1] = kd; sortIdx[j + 1] = ki
         }
         var n = 0
-        for (i in order) {
+        for (k in 0 until cnt) {
+            val i = sortIdx[k]
             val c = puffs[i]
             val u = (age / c.life).coerceIn(0f, 1f)
             val grow = 1f - (1f - u) * (1f - u)
@@ -389,7 +428,8 @@ class GunshotScene(
     fun moteData(out: FloatArray): Int {
         if (!dustAlive()) return 0
         var n = 0
-        for ((i, m) in motes.withIndex()) {
+        for (i in 0 until motes.size) {
+            val m = motes[i]
             val u = (age / m.life).coerceIn(0f, 1f)
             val a = smoothstep(0f, 0.04f, age) * (1f - smoothstep(0.5f, 1f, u))
             if (a <= 0.002f) continue
