@@ -35,8 +35,9 @@ for n in nodes:
         h = get(OGA + n)
     except Exception as e:
         man.append(f"{n} FAIL {e}"); continue
-    lic = re.search(r"License\(s\):(.{0,200}?)(Collections|Favorites|Copyright)", h, re.S)
-    lic = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", lic.group(1))).strip() if lic else "?"
+    txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h))
+    lm = re.search(r"License\(s\):\s*(.{0,60})", txt)
+    lic = lm.group(1).strip() if lm else "?"
     title = re.sub(r"\s+", " ", (re.search(r"<title>(.*?)</title>", h, re.S) or [0, "?"])[1]).strip()
     files = []
     for m in re.finditer(r'href="(https://opengameart\.org/sites/default/files/[^"]+)"', h):
@@ -44,10 +45,10 @@ for n in nodes:
         if "/styles/" in u or "license_images" in u or "archive" in u or "preview" in u.lower(): continue
         if u not in files: files.append(u)
     man.append(f"{n} | {title} | license: {lic} | files: {[f.split('/')[-1] for f in files]}")
-    if "CC0" not in lic or "CC-BY" in lic or "GPL" in lic: continue
+    if not lic.startswith("CC0"): continue
     imgs = []
     for u in files:
-        if not re.search(r"\.(png|jpg|jpeg)$", u, re.I): continue
+        if not re.search(r"\.(png|jpg|jpeg|gif)$", u, re.I): continue
         try:
             d = get(u, True)
             if len(d) > 9_000_000: continue
