@@ -36,6 +36,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var bushMain: InstBuf
     private lateinit var bushShadow: InstBuf
     private var dustVao = 0
+    private var rawSampler = 0   // plain (non-compare) view of the shadow map for the blocker search
     private var emptyVao = 0
     private val dustCount = 700
     private val drawDust = false   // sprites read as white specks in the beam (issue #8)
@@ -73,11 +74,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     // look constants
     private val outerDeg = 11f
-    private val innerDeg = 4.5f   // hotspot width (gaussian sigma), see beamProfile()
+    private val innerDeg = 7f   // hotspot width, see beamProfile()
     private val cosOuter = cos(Math.toRadians(outerDeg.toDouble())).toFloat()
     private val cosInner = cos(Math.toRadians(innerDeg.toDouble())).toFloat()
     private val fogDensity = 0.03f
-    private val lightPower = 110f
+    private val lightPower = 118f
     private val shadowSize = 2048
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -96,7 +97,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
         for (p in listOf(pTerrain, pBark, pFoliage, pBuild)) {
             p.use()
-            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4); p.i("uAlbC", 5); p.i("uNorC", 6)
+            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4); p.i("uAlbC", 5); p.i("uNorC", 6); p.i("uShadowRaw", 7)
         }
         for (p in listOf(pDepth, pDepthI)) { p.use(); p.i("uAlpha", 0) }
         pDust.use(); pDust.i("uShadow", 4)
@@ -144,6 +145,13 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
 
         shadowFbo = makeShadow()
+        val sm = IntArray(1)
+        GLES30.glGenSamplers(1, sm, 0); rawSampler = sm[0]
+        GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
+        GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES30.glSamplerParameteri(rawSampler, GLES30.GL_TEXTURE_COMPARE_MODE, GLES20.GL_NONE)
         lastNs = 0L
     }
 
@@ -294,12 +302,13 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         p.f3("uCam", game.ex, game.ey, game.ez)
         p.f3("uLightPos", game.lx, game.ly, game.lz)
         p.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-        p.f3("uLightCol", 1.0f * li, 0.93f * li, 0.80f * li)
+        p.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
         p.f("uCosOuter", cosOuter)
         p.f("uCosInner", cosInner)
         p.f("uAmbient", 0.0003f)
         p.f("uHdr", hdrScale)
         p.f("uTime", game.time)
+        p.f("uShadowK", 2f * tan(Math.toRadians(outerDeg * 1.0 + 2.0)).toFloat() / shadowSize)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -355,6 +364,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES20.glEnable(GLES20.GL_CULL_FACE)
         GLES20.glCullFace(GLES20.GL_BACK)
         tex(4, shadow.depth)
+        tex(7, shadow.depth); GLES30.glBindSampler(7, rawSampler)
 
         pTerrain.use()
         pTerrain.mat("uVP", vp)
@@ -407,7 +417,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pDust.f3("uCam", game.ex, game.ey, game.ez)
             pDust.f3("uLightPos", game.lx, game.ly, game.lz)
             pDust.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-            pDust.f3("uLightCol", 1.0f * li, 0.93f * li, 0.80f * li)
+            pDust.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
             pDust.f("uCosOuter", cosOuter); pDust.f("uCosInner", cosInner)
             pDust.f("uTime", game.time); pDust.f("uHdr", hdrScale)
             pDust.f("uPx", scene.h * 0.012f)
@@ -436,7 +446,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pVol.f3("uCam", game.ex, game.ey, game.ez)
             pVol.f3("uLightPos", game.lx, game.ly, game.lz)
             pVol.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-            pVol.f3("uLightCol", 1.0f * li, 0.93f * li, 0.80f * li)
+            pVol.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
             pVol.f("uCosOuter", cosOuter); pVol.f("uCosInner", cosInner)
             pVol.f("uTime", game.time); pVol.f("uFog", fogDensity)
             pVol.f("uHdr", hdrScale); pVol.f("uFrame", (frame % 64).toFloat())

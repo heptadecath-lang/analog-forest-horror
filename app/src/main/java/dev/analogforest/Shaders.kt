@@ -73,6 +73,8 @@ uniform sampler2D uAlbC;
 uniform sampler2D uNorC;
 uniform float uSecond;
 uniform sampler2DShadow uShadow;
+uniform sampler2D uShadowRaw;
+uniform float uShadowK;
 uniform mat4 uLightVP;
 uniform vec3 uCam;
 uniform vec3 uLightPos;
@@ -88,14 +90,14 @@ uniform float uFloorY;
 
 const float PI = 3.14159265;
 
-// Real flashlight profile (issue #8): sharp rim at the outer angle, bright hotspot, dim spill.
+// Real flashlight profile: flat-topped hotspot falling to a dim edge, then a sharp rim at the outer angle (11 deg).
 float beamProfile(float cosA){
   float a = acos(clamp(cosA, -1.0, 1.0));
   float ao = acos(uCosOuter);
   float ah = acos(uCosInner);
   float rim = 1.0 - smoothstep(ao - 0.012, ao, a);
-  float hot = exp(-(a * a) / (ah * ah));
-  return rim * (0.16 + 0.84 * hot);
+  float hot = exp(-pow(a / ah, 2.4));
+  return rim * (0.12 + 0.88 * hot);
 }
 
 float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -132,19 +134,40 @@ float V_Smith(float NdV, float NdL, float a){
   return 0.25 / (gv * gl + 1e-4);
 }
 
+const float LN = 0.25;
+const float LF = 60.0;
+float linZ(float d){ float z = d * 2.0 - 1.0; return 2.0 * LN * LF / (LF + LN - z * (LF - LN)); }
+
+// Soft shadows like a real torch: blocker search (raw depth), penumbra from the 4.5 cm lamp head and the
+// receiver-blocker gap, then a fixed 16-tap hardware-PCF disc. No per-pixel rotation, so no noise.
 float shadowAt(vec3 wp, vec3 N){
   vec4 lp = uLightVP * vec4(wp + N * 0.035, 1.0);
   vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
   if (pc.z >= 1.0) return 1.0;
-  pc.z -= 0.0005;
   float ts = 1.0 / 2048.0;
-  float s = 0.0;
-  for (int x = -1; x <= 1; x++) {
-    for (int y = -1; y <= 1; y++) {
-      s += texture(uShadow, vec3(pc.xy + vec2(float(x), float(y)) * ts * 1.4, pc.z));
-    }
+  float ref = pc.z - 0.0007;
+  float zr = linZ(pc.z);
+  float bsum = 0.0;
+  float bcnt = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float fi = float(i);
+    float th = fi * 2.39996323;
+    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 12.0) * 8.0 * ts;
+    float d = texture(uShadowRaw, pc.xy + o).r;
+    if (d < ref) { bsum += linZ(d); bcnt += 1.0; }
   }
-  return s / 9.0;
+  if (bcnt < 0.5) return 1.0;
+  float zb = bsum / bcnt;
+  float pen = max(zr - zb, 0.0) * 0.045 / zb;
+  float rad = clamp(pen / (uShadowK * zr), 1.5, 8.0);
+  float s = 0.0;
+  for (int i = 0; i < 16; i++) {
+    float fi = float(i);
+    float th = fi * 2.39996323;
+    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 16.0) * rad * ts;
+    s += texture(uShadow, vec3(pc.xy + o, ref));
+  }
+  return s / 16.0;
 }
 
 void main(){
@@ -330,14 +353,14 @@ uniform float uHdr;
 uniform float uFrame;
 uniform float uScat;
 
-// Real flashlight profile (issue #8): sharp rim at the outer angle, bright hotspot, dim spill.
+// Real flashlight profile: flat-topped hotspot falling to a dim edge, then a sharp rim at the outer angle (11 deg).
 float beamProfile(float cosA){
   float a = acos(clamp(cosA, -1.0, 1.0));
   float ao = acos(uCosOuter);
   float ah = acos(uCosInner);
   float rim = 1.0 - smoothstep(ao - 0.012, ao, a);
-  float hot = exp(-(a * a) / (ah * ah));
-  return rim * (0.16 + 0.84 * hot);
+  float hot = exp(-pow(a / ah, 2.4));
+  return rim * (0.12 + 0.88 * hot);
 }
 
 float hash13(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
