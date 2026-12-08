@@ -25,6 +25,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     androidResources { noCompress += listOf("jpg", "png") }
+    // assets/effects at the repo root (CC0 blood, plaster, dust, muzzle flash) is packed into the APK as "effects/..."
+    sourceSets.getByName("main").assets.srcDirs("src/main/assets", "../assets")
 }
 
 dependencies {
