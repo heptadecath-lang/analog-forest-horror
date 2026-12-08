@@ -121,9 +121,8 @@ class GunshotSceneTest {
             assertEquals("all chips are at rest on the floor", 2, sh.state)
             assertEquals(s.restY(sh.x, sh.z), sh.y, 1e-4f)
             // lying flat: the quad normal (0,0,1) rotated by q must point up
-            val nyy = 2f * (sh.qy * sh.qz + sh.qw * sh.qx)
-            val nzz = 1f - 2f * (sh.qx * sh.qx + sh.qy * sh.qy)
-            assertTrue("shard lies flat", nzz * 0f + nyy > 0.99f)
+            val up = 2f * (sh.qy * sh.qz - sh.qx * sh.qw)   // y component of q * (0,0,1)
+            assertTrue("shard lies flat: $up", up > 0.99f)
             val (lx, lz) = b.toLocal(sh.x, sh.z)
             assertTrue("shard stays in the house: $lx $lz", abs(lx) < Building.HL && lz < GunshotScene.WALL_Z && lz > -Building.HD)
         }
@@ -150,7 +149,8 @@ class GunshotSceneTest {
         assertTrue(n > 0)
         var prev = Float.MAX_VALUE
         for (i in 0 until n) {
-            val d = hypot(clouds[i * 8] - s.zoneX, clouds[i * 8 + 2] - s.zoneZ)
+            val dx = clouds[i * 8] - s.zoneX; val dy = clouds[i * 8 + 1] - (s.floorY + 1.6f); val dz = clouds[i * 8 + 2] - s.zoneZ
+            val d = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
             assertTrue("clouds must be back to front", d <= prev + 1e-3f); prev = d
             assertTrue(clouds[i * 8 + 5] in 0f..1f)
         }

@@ -153,7 +153,7 @@ class Game {
         updateLight(dt, rx, rz)
         updateGlitch(dt)
         // the trigger zone fires once per launch (see GunshotScene)
-        gs.update(dt, px, pz)
+        if (gs.update(dt, px, pz)) audio.gunshot()   // the audio thread plays the shot and the hearing loss
     }
 
     private fun collide() {
