@@ -229,18 +229,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private fun computeMatrices() {
         val fx = game.fx; val fy = game.fy; val fz = game.fz
-        // right = f x up
-        var rx = fz; var ry = 0f; var rz = -fx
-        val rl = sqrt(rx * rx + rz * rz).coerceAtLeast(1e-5f)
-        rx /= rl; rz /= rl
-        // up = r x f
-        var ux = ry * fz - rz * fy
-        var uy = rz * fx - rx * fz
-        var uz = rx * fy - ry * fx
-        val c = cos(game.roll); val s = sin(game.roll)
-        val ux2 = ux * c + rx * s
-        val uy2 = uy * c + ry * s
-        val uz2 = uz * c + rz * s
+        // right = f x worldUp, up = right x f (was up x f, which put the camera upside down: issue #7)
+        val bs = CameraMath.basis(fx, fy, fz, game.roll)
+        val ux2 = bs[3]; val uy2 = bs[4]; val uz2 = bs[5]
         Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez, game.ex + fx, game.ey + fy, game.ez + fz, ux2, uy2, uz2)
         Matrix.perspectiveM(proj, 0, 52f, screenW.toFloat() / screenH, 0.1f, 120f)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
