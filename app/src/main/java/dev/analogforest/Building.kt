@@ -16,7 +16,8 @@ class Building(x0: Float, side: Float, offset: Float) {
         const val MAT_METAL = 3
         const val MAT_FLOOR = 4     // worn, dusty interior floor (separate from the foundation concrete)
         const val MAT_GLASS = 5     // broken window glass: shards on the floor and left in the frames
-        const val MATS = 6
+        const val MAT_WEB = 6       // cobwebs: alpha-tested quarter discs in the top corners
+        const val MATS = 7
         const val HL = 5f      // half length
         const val HD = 3.5f    // half depth
         const val WALL_H = 2.8f
@@ -298,6 +299,19 @@ class Building(x0: Float, side: Float, offset: Float) {
         else box(MAT_GLASS, V3(at, cy, s), V3(0f, sin(tilt), cos(tilt)), V3(0f, cos(tilt), -sin(tilt)), X, w / 2f, h / 2f, 0.003f)
     }
 
+    /** Cobweb: a quad flush against a wall; the shader cuts the strands out of it. a, b are the in-wall axes, n the wall normal. */
+    private fun web(corner: V3, a: V3, b: V3, n: V3, size: Float) {
+        val m = meshes[MAT_WEB]
+        val base = m.vertexCount
+        val o = corner + n * 0.02f
+        val ps = arrayOf(o, o + a * size, o + a * size + b * size, o + b * size)
+        val us = floatArrayOf(0f, 1f, 1f, 0f)
+        val vs = floatArrayOf(0f, 0f, 1f, 1f)
+        val nn = dir(n.x, n.y, n.z)
+        for (k in 0..3) m.vert(w(ps[k].x, ps[k].y, ps[k].z), nn, us[k], vs[k])
+        m.tri(base, base + 1, base + 2); m.tri(base, base + 2, base + 3)
+    }
+
     /** Pipes, frames, door, furniture, glass and litter. Uses its own Random so the base geometry stays identical. */
     private fun details() {
         val rr = Random(9001)
@@ -387,6 +401,15 @@ class Building(x0: Float, side: Float, offset: Float) {
         for (k in 0 until 4) {
             val a = rr.nextFloat() * 6.2832f
             box(MAT_METAL, V3(-4.5f + rr.nextFloat() * 8.5f, 0.032f, -2.6f + rr.nextFloat() * 5.2f), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)), 0.06f, 0.03f, 0.03f)
+        }
+
+        // ---- cobwebs in the four top corners, on both walls of each corner ----
+        val topY = WALL_H - 0.02f
+        for (sx in intArrayOf(-1, 1)) for (sz in intArrayOf(-1, 1)) {
+            val cx = sx * (HL - t / 2f); val cz = sz * (HD - t / 2f)
+            val size = 0.55f + rr.nextFloat() * 0.35f
+            web(V3(cx, topY, cz), V3(0f, 0f, -sz.toFloat()), V3(0f, -1f, 0f), V3(-sx.toFloat(), 0f, 0f), size)
+            web(V3(cx, topY, cz), V3(-sx.toFloat(), 0f, 0f), V3(0f, -1f, 0f), V3(0f, 0f, -sz.toFloat()), size * 0.85f)
         }
 
         // ---- flakes of plaster and rubble along the wall bases, more concrete around the collapse ----

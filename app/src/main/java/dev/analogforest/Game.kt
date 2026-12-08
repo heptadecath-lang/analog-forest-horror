@@ -40,6 +40,8 @@ class Game {
     var fx = 1f; var fy = 0f; var fz = 0f
     var roll = 0f
     var shakeAmount = 0f
+    /** Fog thickness multiplier: the air indoors is heavier with dust and damp. */
+    var fogK = 1f
     private var lastYaw = 0f
 
     // flashlight
@@ -150,6 +152,7 @@ class Game {
         ez = pz + rz * sway
         roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f + gs.shakeRoll - (shakeAmount * 0.5f).coerceIn(-0.04f, 0.04f)   // lean into a turn
 
+        fogK += ((if (world.building.inside(px, pz)) 2.4f else 1f) - fogK) * min(1f, dt * 1.5f)
         updateLight(dt, rx, rz)
         updateGlitch(dt)
         // the trigger zone fires once per launch (see GunshotScene)

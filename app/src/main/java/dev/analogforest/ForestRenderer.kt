@@ -51,8 +51,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private val buildA = IntArray(Building.MATS); private val buildN = IntArray(Building.MATS)
     private var moldA = 0; private var moldN = 0
     private var plaster2A = 0; private var plaster2N = 0
-    private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f, 0.45f, 0.0f)
-    private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f, 0.45f, 1.0f)
+    private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f, 0.45f, 0.0f, 0.0f)
+    private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f, 0.45f, 1.0f, 1.0f)
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -127,10 +127,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val b = Textures.pbr(ctx, "bark", 2); barkA = b.first; barkN = b.second
         leafTex = Textures.leaf()
         if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
-        val names = arrayOf("concrete", "plaster", "wood", "metal", "floor", "glass")
-        val fallbackKind = intArrayOf(3, 4, 5, 6, 3, 6)   // procedural stand-ins when a Poly Haven set is missing
+        val names = arrayOf("concrete", "plaster", "wood", "metal", "floor", "glass", "web")
+        val fallbackKind = intArrayOf(3, 4, 5, 6, 3, 6, 6)   // procedural stand-ins when a Poly Haven set is missing
         for (m in 0 until Building.MATS) {
-            if (m == Building.MAT_GLASS) { buildA[m] = buildA[Building.MAT_METAL]; buildN[m] = buildN[Building.MAT_METAL]; continue }
+            if (m == Building.MAT_GLASS || m == Building.MAT_WEB) { buildA[m] = buildA[Building.MAT_METAL]; buildN[m] = buildN[Building.MAT_METAL]; continue }
             val t = Textures.pbr(ctx, names[m], fallbackKind[m]); buildA[m] = t.first; buildN[m] = t.second
         }
         val mo = Textures.pbr(ctx, "mold", 7); moldA = mo.first; moldN = mo.second
@@ -347,7 +347,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pDepth.use()
             pDepth.mat("uVP", lvp); pDepth.f("uTime", game.time); pDepth.f("uSway", 0f); pDepth.i("uUseAlpha", 0)
             terrain.draw()
-            for (m in buildMesh) m?.draw()
+            for (i in 0 until Building.MATS) if (i != Building.MAT_WEB) buildMesh[i]?.draw()   // webs cast no solid shadow
             pDepthI.use()
             pDepthI.mat("uVP", lvp); pDepthI.f("uTime", game.time)
             tex(0, leafTex)
@@ -464,7 +464,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pVol.f3("uLightDir", game.ldx, game.ldy, game.ldz)
             pVol.f3("uLightCol", 1.0f * li, 0.80f * li, 0.55f * li)
             pVol.f("uCosOuter", cosOuter); pVol.f("uCosInner", cosInner)
-            pVol.f("uTime", game.time); pVol.f("uFog", fogDensity)
+            pVol.f("uTime", game.time); pVol.f("uFog", fogDensity * game.fogK)
             pVol.f("uHdr", hdrScale); pVol.f("uFrame", (frame % 64).toFloat())
             pVol.f("uScat", 0.22f)   // faint shaft in the fog; surfaces dominate
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
@@ -481,7 +481,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f2("uRes", screenW.toFloat(), screenH.toFloat())
         pPost.f("uAspect", screenW.toFloat() / screenH)
         pPost.f("uTime", game.time)
-        pPost.f("uFog", fogDensity)
+        pPost.f("uFog", fogDensity * game.fogK)
         pPost.f("uInvHdr", 1f / hdrScale)
         pPost.f("uExposure", 2.0f)
         pPost.f("uGlitch", game.glitch)

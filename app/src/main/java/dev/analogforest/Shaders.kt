@@ -269,6 +269,16 @@ void main(){
   a.rgb *= (1.0 - 0.5 * stain) * grime;
   vec2 dq = vWorld.xz - uBldO;
   vec2 bl = vec2(dot(dq, uBldEx), dot(dq, uBldEz));   // building frame, metres
+  if (uKind > 5.5) {
+    // cobweb: 5 radial spokes over the quarter disc and sagging, broken rings between them; everything else is cut out
+    float wrad = length(vUv);
+    float wt = atan(vUv.y, vUv.x) / 0.31416;
+    float spoke = abs(wt - floor(wt + 0.5)) * wrad * 0.31416;
+    float wr = wrad * 7.0 * (1.0 + 0.10 * sin(wt * 3.14159));
+    float ring = min(fract(wr), 1.0 - fract(wr)) / 7.0;
+    bool strand = spoke < 0.005 || (ring < 0.004 && vnoise(vUv * 9.0) > 0.3);
+    if (wrad > 1.0 || !strand) discard;
+  }
   if (uKind < 1.5 || (uKind > 3.5 && uKind < 4.5)) {
     // cracks in plaster, concrete and the floor
     float crk = crackLine(vUv);
@@ -332,15 +342,20 @@ void main(){
   tn.xy *= 1.5;   // stronger relief so cracks and flaking read in the grazing flashlight
   albedo = a.rgb;
   rough = a.a;
-  if (uKind > 4.5) {
+  if (uKind > 4.5 && uKind < 5.5) {
     // broken glass: near-black, very smooth, every shard tilted a little differently so they glint one by one
     albedo = vec3(0.03, 0.045, 0.04);
     rough = 0.04;
     f0 = 0.09;
     tn = vec3(0.0, 0.0, 1.0);
   }
+  if (uKind > 5.5) {
+    albedo = vec3(0.45, 0.44, 0.42);
+    rough = 0.7;
+    tn = vec3(0.0, 0.0, 1.0);
+  }
   N = perturb(Ng, vWorld, uv, tn);
-  if (uKind > 4.5) {
+  if (uKind > 4.5 && uKind < 5.5) {
     vec2 gc = floor(vWorld.xz * 45.0 + vWorld.y * 20.0);
     N = normalize(N + (vec3(hash21(gc), hash21(gc + 7.3), hash21(gc + 13.1)) - 0.5) * 0.35);
   }
@@ -359,6 +374,9 @@ void main(){
   N = Ng;
 #endif
   vec3 V = normalize(uCam - vWorld);
+#if defined(MODE_BUILDING)
+  if (uKind > 5.5 && dot(N, V) < 0.0) N = -N;   // webs are lit from both sides
+#endif
   vec3 Ld = vWorld - uLightPos;
   float r = length(Ld);
   vec3 Ldir = Ld / r;
