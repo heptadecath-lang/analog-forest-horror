@@ -115,6 +115,7 @@ void main(){
   vec3 albedo;
   float rough;
   vec3 N;
+  float snowAmt = 0.0;   // 0..1, how much snow is on this surface (glint / bounce)
   float metal = 0.0;    // 0 dielectric .. 1 bare metal
   float puddle = 0.0;   // standing water: mirror-smooth, flat, reflects the faint sky
 #if defined(MODE_TERRAIN)
@@ -156,6 +157,9 @@ void main(){
   float snowM = clamp(N.y, 0.0, 1.0) * (0.72 + 0.28 * vnoise(wxz * 0.35 + 7.0));
   snowM *= 1.0 - pm * 0.25;
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), snowM * 0.75);
+  snowAmt = snowM;
+  // snow in shadow goes cold blue, lit snow stays neutral
+  albedo = mix(albedo, albedo * vec3(0.90, 0.95, 1.08), snowM * 0.5);
   rough = mix(rough, 0.95, snowM);
 #elif defined(MODE_BARK)
   vec4 a = texture(uAlbA, vUv);
@@ -163,9 +167,12 @@ void main(){
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, vUv, tn);
+  // crevices (low normal-map Z) stay darker than the ridges
+  albedo *= 0.70 + 0.30 * clamp(tn.z, 0.0, 1.0);
   // snow caught on the trunk
   float bs = clamp(N.y, 0.0, 1.0) * 0.35;
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), bs);
+  snowAmt = bs;
 #elif defined(MODE_TRENCH)
   // uAlbA/uNorA: earth for the parapets and bunker roof, bark for logs and planks. UVs are in metres.
   vec2 uv = vUv * uTexScale.x;
@@ -197,6 +204,7 @@ void main(){
   float ts = clamp(N.y, 0.0, 1.0) * (0.7 + 0.3 * vnoise(vWorld.xz * 0.5));
   if (uKind > 1.5 && uKind < 2.5) ts = 0.0;   // no snow inside the dark bunker
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), ts * 0.65);
+  snowAmt = ts;
   rough = mix(rough, 0.95, ts);
 #else
   vec4 lf = texture(uAlbA, vUv);
@@ -208,18 +216,39 @@ void main(){
   // snow settled on the top of the foliage
   float fs = clamp(N.y, 0.0, 1.0) * (0.55 + 0.45 * vnoise(vWorld.xz * 0.8 + vWorld.y));
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), fs * 0.75);
+  snowAmt = fs;
   rough = 0.95;
 #endif
   vec3 V = normalize(uCam - vWorld);
-  // Overcast day: no sun, only cold diffused grey sky light, stronger from above.
-  vec3 skyCol = vec3(0.50, 0.54, 0.60);
+  // UE5-style overcast: hemisphere gradient, not one flat sky colour.
+  vec3 skyZen = vec3(0.55, 0.59, 0.66);
+  vec3 skyHor = vec3(0.36, 0.39, 0.44);
+  vec3 skyCol = mix(skyHor, skyZen, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+  // cheap hemisphere AO: up-facing surfaces get full light, undersides and
+  // contact areas (trench floor, under trees) are darkened.
+  float ao = 0.70 + 0.30 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
   vec3 col = albedo * uAmbient * skyCol;
   col += albedo * uSky * max(N.y, 0.0) * skyCol;
-  // faint sky mirrored in puddles and metal, strongest at grazing angles
+  col *= ao;
+  // cold bounce from the snow below: vertical surfaces pick up light
+  // reflected off the snow.
+  col += albedo * snowAmt * 0.06 * vec3(0.55, 0.58, 0.62) * (1.0 - abs(N.y));
+  // snow glint at grazing angles: sparkle from the snow crystals.
+  vec3 R = reflect(-V, N);
+  float glint = pow(max(dot(R, vec3(0.0, 1.0, 0.0)), 0.0), 24.0) * snowAmt;
+  col += glint * 0.06 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
+  // broad cold sheen on snow at grazing view angles.
   float nvE = max(dot(N, V), 0.0);
+  col += vec3(0.55, 0.60, 0.68) * pow(1.0 - nvE, 3.0) * 0.05 * (0.3 + snowAmt);
+  // faint sky mirrored in puddles and metal, strongest at grazing angles
   float frE = 0.02 + 0.98 * pow(1.0 - nvE, 5.0);
   col += (puddle + 0.4 * metal) * frE * skyCol * uSky * 0.6;
   col += metal * albedo * uSky * 0.5 * skyCol;
+#ifdef MODE_FOLIAGE
+  // translucent leaves: sky light wraps through the foliage, greenish.
+  float wrap = pow(clamp((N.y + 0.6) / 1.6, 0.0, 1.0), 2.0);
+  col += albedo * wrap * 0.10 * vec3(0.50, 0.62, 0.38);
+#endif
   outColor = vec4(col * uHdr, 1.0);
 }
 """
@@ -286,6 +315,13 @@ void main(){
   float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
   vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
+  // cheap bloom, no extra pass: 4 wide taps, only the brightest snow/sky
+  // pixels bloom, so the dull day stays dull.
+  vec3 bl = texture(uScene, uv + vec2(px.x * 6.0, 0.0)).rgb + texture(uScene, uv - vec2(px.x * 6.0, 0.0)).rgb
+          + texture(uScene, uv + vec2(0.0, px.y * 6.0)).rgb + texture(uScene, uv - vec2(0.0, px.y * 6.0)).rgb;
+  bl *= 0.25 * uInvHdr;
+  float blLuma = dot(bl, vec3(0.2126, 0.7152, 0.0722));
+  sc += bl * smoothstep(0.55, 0.90, blLuma) * 0.10;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -306,12 +342,18 @@ void main(){
     }
     sc = dacc / 9.0;
   }
+  // subtle motion blur on fast turns, driven by the Bodycam rig shake amount
+  float mbK = clamp(abs(uShake) * 0.30, 0.0, 0.30);
+  sc = mix(sc, texture(uScene, uv + vec2(px.x * 2.0 * uShake, px.y * 1.0 * uShake)).rgb * uInvHdr, mbK);
   float T = exp(-uFog * dist);
   vec3 col = sc * T;
-  if (d >= 0.99999) col = vec3(0.30, 0.33, 0.38) * (0.65 + 0.35 * uv.y);   // overcast grey sky, darker so ground/trees read against it
+  // overcast sky: bright haze at the horizon, darker cold zenith above
+  if (d >= 0.99999) col = mix(vec3(0.38, 0.40, 0.44), vec3(0.24, 0.27, 0.33), smoothstep(0.0, 0.75, uv.y));
 
   col *= uExposure;
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  // UE5-like contrast: crush the blacks slightly, highlights stay unclipped
+  col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, 0.78);
   col *= mix(vec3(0.92, 1.0, 1.08), vec3(1.06, 1.0, 0.92), smoothstep(0.0, 0.5, luma));
@@ -332,6 +374,8 @@ void main(){
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 
   col *= 1.0 - smoothstep(0.45, 1.25, sqrt(r2)) * 0.55;   // soft lens vignette, corners only
+  // very faint lens dirt, fixed to the lens (uses pre-fisheye vUv)
+  col *= 0.98 + 0.02 * hash12(floor(vUv * vec2(18.0, 10.0)) + floor(uTime * 0.5));
 
   if (uGlitch > 0.0) {
     col = mix(col, col.brg, 0.35 * uGlitch * gb);
