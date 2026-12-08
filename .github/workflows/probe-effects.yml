@@ -1,0 +1,32 @@
+name: Probe effect sources
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe CC0 sources
+        continue-on-error: true
+        run: |
+          UA="Mozilla/5.0 analog-forest-horror"
+          {
+            for u in https://texture.ninja/ https://texture.ninja/blood https://texture.ninja/textures/blood \
+                     https://opengameart.org/content/blood-splat https://opengameart.org/node/52811 \
+                     "https://opengameart.org/art-search-advanced?keys=muzzle+flash&field_art_licenses_tid%5B%5D=4&field_art_type_tid%5B%5D=9" \
+                     "https://opengameart.org/art-search-advanced?keys=smoke&field_art_licenses_tid%5B%5D=4&field_art_type_tid%5B%5D=9" \
+                     "https://opengameart.org/art-search-advanced?keys=dust&field_art_licenses_tid%5B%5D=4&field_art_type_tid%5B%5D=9" \
+                     https://ambientcg.com/list?q=blood https://api.polyhaven.com/assets?t=textures; do
+              echo "=== $u"
+              curl -sL -m 40 -A "$UA" -o /tmp/p.html -w "http=%{http_code} size=%{size_download}\n" "$u"
+              grep -oE 'href="[^"]+\.(png|jpg|jpeg|zip)"|src="[^"]+\.(png|jpg|jpeg)"|/sites/default/files/[^" ]+|/content/[a-z0-9-]+' /tmp/p.html | sort -u | head -40
+            done
+          } > probe.txt 2>&1
+      - name: Publish probe
+        run: |
+          mkdir /tmp/d && cp probe.txt /tmp/d/
+          git config user.name ci; git config user.email ci@users.noreply.github.com
+          git checkout --orphan ci-probe; git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/d/probe.txt .; git add probe.txt; git commit -qm probe; git push -f origin ci-probe
