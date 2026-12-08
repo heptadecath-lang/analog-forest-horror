@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Downloads CC0 PBR textures (1k JPG) from Poly Haven into app/src/main/assets/tex/.
 
-Forest roles: ground, path, bark (used by ForestRenderer).
-Building roles: concrete, plaster, plaster2, wood, metal, mold (abandoned building).
+Forest roles: ground, path, bark, grass (used by ForestRenderer).
+Building roles: concrete, floor, plaster, plaster2, wood, metal, mold (abandoned building).
 For each role the script tries preferred asset ids first, then searches the Poly Haven
 listing (id, tags, categories) by keyword, most downloaded first. A role that cannot be
 downloaded is skipped; the game then uses a procedural fallback texture for it."""
@@ -10,7 +10,7 @@ import json, os, sys, urllib.request
 
 API = "https://api.polyhaven.com"
 OUT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "tex")
-UA = {"User-Agent": "analog-forest-horror/0.2 (github.com/heptadecath-lang/analog-forest-horror)"}
+UA = {"User-Agent": "analog-forest-horror/0.3 (github.com/heptadecath-lang/analog-forest-horror)"}
 
 # role -> (preferred ids, keywords, excluded words)
 ROLES = {
@@ -21,10 +21,17 @@ ROLES = {
                  ["mud", "dirt", "trail", "soil"], ["tile", "brick", "paving"]),
     "bark":     (["bark_brown_02", "bark_brown_01", "pine_bark", "bark_willow_02", "tree_bark_03"],
                  ["bark"], ["tile"]),
+    # patches of wild grass blended into the forest floor by the terrain shader
+    "grass":    (["grass_path_2", "grass_path_3", "aerial_grass_rock", "forrest_ground_03", "grass_medium_01", "rocky_terrain_02"],
+                 ["grass", "meadow", "lawn"], ["tile", "brick", "paving", "wall", "wood"]),
     # slab, front step and rubble: cracked cast concrete
     "concrete": (["cracked_concrete", "concrete_layers", "concrete_floor_worn_001", "concrete_floor_02", "dirty_concrete",
                   "concrete_wall_003", "rough_concrete"],
                  ["concrete", "cement"], ["tile", "brick", "paving"]),
+    # interior floor: worn, stained concrete. A different asset from the slab so the floor and the rubble do not look alike.
+    "floor":    (["concrete_floor_worn_001", "concrete_floor_02", "concrete_floor_painted", "dirty_concrete", "concrete_floor_01",
+                  "concrete_layers", "rough_concrete"],
+                 ["concrete", "floor", "cement"], ["tile", "brick", "paving", "wall", "wood"]),
     # walls, main layer: brick under chipped plaster. Smooth painted plaster looked like a flat grey box, so it is last.
     "plaster":  (["damaged_plaster", "plastered_wall", "concrete_wall_008", "yellow_plaster_02", "peeling_painted_plaster",
                   "red_plaster_weathered", "plaster_grey_04", "painted_plaster_wall", "beige_wall_001", "beige_wall_002"],
