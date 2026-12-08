@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,13 +16,30 @@ jobs:
           java-version: 17
       - name: Fetch Poly Haven CC0 textures
         continue-on-error: true
-        run: python3 tools/fetch_textures.py
+        run: python3 tools/fetch_textures.py 2>&1 | tee tex.log
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
       - name: Assemble debug APK
-        run: gradle --no-daemon assembleDebug
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee build.log
       - uses: actions/upload-artifact@v4
         with:
           name: analog-forest-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish diagnostics to ci-logs branch
+        if: always()
+        run: |
+          mkdir -p /tmp/diag
+          { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT" build.log | head -80; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt
+          cp -r app/src/main/assets/tex /tmp/diag/tex-list 2>/dev/null || true
+          ls -la app/src/main/assets/tex > /tmp/diag/tex-files.txt 2>&1 || true
+          rm -rf /tmp/diag/tex-list
+          git config user.name "ci"; git config user.email "ci@users.noreply.github.com"
+          git checkout --orphan ci-logs
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/diag/* .
+          git add last-build.txt tex-files.txt
+          git commit -m "build diagnostics for $GITHUB_SHA"
+          git push -f origin ci-logs
