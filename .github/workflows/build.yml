@@ -28,6 +28,19 @@ jobs:
         with:
           name: analog-forest-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish APK to Releases (rolling "latest")
+        if: success() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk analog-forest-debug.apk
+          SHORT=${GITHUB_SHA::7}
+          MSG=$(git log -1 --pretty=%s)
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest analog-forest-debug.apk \
+            --target "$GITHUB_SHA" --prerelease \
+            --title "Debug build $SHORT" \
+            --notes "Автосборка из main, коммит $SHORT: $MSG"
       - name: Publish diagnostics to ci-logs branch
         if: always()
         run: |
