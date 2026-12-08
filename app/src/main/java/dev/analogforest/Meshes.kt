@@ -139,7 +139,7 @@ object Meshes {
         val bark = MeshData()
         val leaf = MeshData()
         val h = 10f + rnd.nextFloat() * 3f
-        val r0 = 0.22f + rnd.nextFloat() * 0.1f
+        val r0 = 0.30f + rnd.nextFloat() * 0.12f
         val bx = (rnd.nextFloat() - 0.5f) * 1.4f
         val bz = (rnd.nextFloat() - 0.5f) * 1.4f
         val segs = 8
@@ -148,7 +148,7 @@ object Meshes {
         for (k in 0..segs) {
             val t = k.toFloat() / segs
             pts.add(V3(bx * t * t, h * t, bz * t * t))
-            rad[k] = r0 * (1f - 0.86f * t) * (1f + 0.6f * exp(-t * 14f))
+            rad[k] = r0 * (1f - 0.86f * t) * (1f + 0.9f * exp(-t * 14f))
         }
         bark.tube(pts, rad, 9, 1.6f, 0.8f)
         fun trunkAt(t: Float): V3 {
@@ -162,9 +162,9 @@ object Meshes {
             val i = f.toInt()
             return lerp(rad[i], rad[i + 1], f - i)
         }
-        val nb = if (dead) 18 else 12
+        val nb = if (dead) 20 else 14
         for (i in 0 until nb) {
-            val ty = 0.25f + 0.68f * rnd.nextFloat()
+            val ty = 0.12f + 0.81f * rnd.nextFloat()
             val base = trunkAt(ty)
             val az = rnd.nextFloat() * 6.2832f
             val el = 0.2f + 0.5f * rnd.nextFloat()
@@ -187,11 +187,19 @@ object Meshes {
                 val tp = listOf(mid, mid + d2 * (len * 0.25f), mid + d2 * (len * 0.5f) + V3(0f, -0.1f, 0f))
                 bark.tube(tp, floatArrayOf(br[2] * 0.7f, br[2] * 0.4f, 0.01f), 4, 1f, 1f)
             } else {
-                leaf.cluster(bp[3], 1.5f + rnd.nextFloat() * 0.9f, rnd)
-                leaf.cluster(bp[2], 1.2f + rnd.nextFloat() * 0.7f, rnd)
+                // fuller crown: a cluster at the branch tip, one mid-branch,
+                // and one low drooping cluster so the tree reads as a volume
+                leaf.cluster(bp[3], 1.9f + rnd.nextFloat() * 1.1f, rnd, 4)
+                leaf.cluster(bp[2], 1.5f + rnd.nextFloat() * 0.9f, rnd, 4)
+                leaf.cluster(bp[1], 1.1f + rnd.nextFloat() * 0.6f, rnd, 4)
             }
         }
-        if (!dead) leaf.cluster(pts[segs] + V3(0f, 0.5f, 0f), 2.6f, rnd)
+        if (!dead) {
+            // layered crown: two mid-crown clusters plus a bigger top one
+            leaf.cluster(trunkAt(0.55f) + V3(0f, 0.4f, 0f), 2.4f, rnd, 5)
+            leaf.cluster(trunkAt(0.75f) + V3(0f, 0.4f, 0f), 2.2f, rnd, 5)
+            leaf.cluster(pts[segs] + V3(0f, 0.5f, 0f), 3.1f, rnd, 5)
+        }
         return Pair(bark, leaf)
     }
 }

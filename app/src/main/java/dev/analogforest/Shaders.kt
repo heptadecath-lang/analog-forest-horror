@@ -77,7 +77,7 @@ uniform vec3 uCam;
 uniform float uAmbient;
 uniform float uHdr;
 uniform vec2 uTexScale;
-uniform float uKind;     // trench material: 0 earth, 1 wood
+uniform float uKind;     // trench material: 0 earth, 1 wood, 2 dark interior, 3 canvas
 uniform float uSky;      // overcast sky light, the only light on a dull winter day
 uniform float uWet;      // how wet everything is, 0..1
 uniform float uTime;
@@ -174,12 +174,28 @@ void main(){
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, uv, tn);
-  if (uKind > 0.5) {
+  if (uKind > 2.5) {
+    // canvas tent: shader colour, no albedo texture
+    albedo = vec3(0.38, 0.36, 0.29) * (0.85 + 0.3 * vnoise(vWorld.xz * 2.0 + vWorld.y));
+    rough = 0.9;
+  } else if (uKind > 1.5) {
+    // dark bunker interior: almost no light, only a spill from the doorway
+    // (doorway south wall: z = pathZ(-30) + 14.85, x = -30)
+    float bzS = pathZ(-30.0) + 14.85;
+    float door = (1.0 - smoothstep(0.0, 2.5, abs(vWorld.z - bzS))) * (1.0 - smoothstep(0.0, 1.6, abs(vWorld.x + 30.0)));
+    albedo *= 0.16 + 0.45 * door;
+    rough = 0.95;
+  } else if (uKind > 0.5) {
     // logs and planks stay darker than the earth around them
     albedo *= 0.75;
     rough = max(rough, 0.8);
+  } else {
+    // earth: damp variation and vertical streaks so the parapet is not flat
+    albedo *= 0.8 + 0.4 * vnoise(vWorld.xz * 1.7 + 3.0);
+    albedo *= 0.9 + 0.2 * vnoise(vec2(vWorld.x * 3.0, vWorld.y * 0.6));
   }
   float ts = clamp(N.y, 0.0, 1.0) * (0.7 + 0.3 * vnoise(vWorld.xz * 0.5));
+  if (uKind > 1.5 && uKind < 2.5) ts = 0.0;   // no snow inside the dark bunker
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), ts * 0.65);
   rough = mix(rough, 0.95, ts);
 #else
@@ -191,7 +207,7 @@ void main(){
   N = Ng;
   // snow settled on the top of the foliage
   float fs = clamp(N.y, 0.0, 1.0) * (0.55 + 0.45 * vnoise(vWorld.xz * 0.8 + vWorld.y));
-  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), fs * 0.65);
+  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), fs * 0.75);
   rough = 0.95;
 #endif
   vec3 V = normalize(uCam - vWorld);

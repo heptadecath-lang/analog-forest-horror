@@ -24,6 +24,26 @@ class WorldTest {
     }
 
     @Test
+    fun snowdriftsAreReal() {
+        // driftBump is a gaussian: full height at the centre, ~zero far away
+        assertTrue(World.driftBump(0f, 0f, 0f, 0f, 3f, 0.6f) > 0.59f)
+        assertTrue(World.driftBump(30f, 0f, 0f, 0f, 3f, 0.6f) == 0f)
+        // every fixed drift centre raises the terrain there: the summed
+        // drift contribution at the centre beats the same sum 4 radii
+        // away in z (perpendicular to the trail, away from neighbours)
+        for (dr in World.DRIFTS) {
+            fun total(x: Float, z: Float): Float {
+                var s = 0f
+                for (d2 in World.DRIFTS) s += World.driftBump(x, z, d2[0], d2[1], d2[2], d2[3])
+                return s
+            }
+            val at = total(dr[0], dr[1])
+            val off = total(dr[0], dr[1] + dr[2] * 4f)
+            assertTrue("drift at ${dr[0]},${dr[1]} does not raise ground", at > off + 0.3f)
+        }
+    }
+
+    @Test
     fun trenchIsSane() {
         val w = World()
         val t = w.trench
@@ -32,6 +52,11 @@ class WorldTest {
             check16("trench$m", t.meshes[m])
         }
         assertTrue(t.segs.isNotEmpty())
+        // dark interior lining and canvas tent are built
+        assertTrue("dark interior mesh is empty", !t.meshes[Trench.MAT_DARK].isEmpty())
+        assertTrue("canvas tent mesh is empty", !t.meshes[Trench.MAT_CANVAS].isEmpty())
+        // the bunker doorway is still a 1.1 m gap: its centre is outside the walls
+        assertTrue(t.insideBunker(t.bunkCx, t.bunkCz))
         for (tree in w.trees) {
             assertTrue("tree inside trench", t.trenchDist(tree.x, tree.z) >= 2f)
             assertTrue("tree inside bunker", t.bunkerDist(tree.x, tree.z) >= 2f)

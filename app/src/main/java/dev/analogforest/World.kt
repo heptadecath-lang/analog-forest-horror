@@ -17,6 +17,31 @@ class World {
         // Must match pathZ() in the GLSL (Shaders.kt)
         fun pathZ(x: Float) = 18f * sin(x * 0.03f) + 8f * sin(x * 0.07f + 1.3f)
 
+        /** One wind-blown snowdrift mound: gaussian bump, h metres at the centre. */
+        fun driftBump(x: Float, z: Float, cx: Float, cz: Float, r: Float, h: Float): Float {
+            val dx = (x - cx) / r
+            val dz = (z - cz) / r
+            val d2 = dx * dx + dz * dz
+            return if (d2 > 9f) 0f else h * exp(-d2)
+        }
+
+        /** Fixed drift centres (x, z, radius, height): trail edges, trench parapet,
+         *  bunker flanks, spawn area. None of them sits on the trail itself or
+         *  in the 2 m gap where the trail crosses the trench (x = -30). */
+        val DRIFTS = arrayOf(
+            floatArrayOf(-78f, pathZ(-78f) + 4.6f, 3.5f, 0.55f),
+            floatArrayOf(-62f, pathZ(-62f) - 4.4f, 3.0f, 0.45f),
+            floatArrayOf(-48f, pathZ(-48f) + 4.8f, 3.5f, 0.60f),
+            floatArrayOf(-38f, pathZ(-38f) - 4.6f, 3.0f, 0.50f),
+            floatArrayOf(-18f, pathZ(-18f) + 4.5f, 3.5f, 0.55f),
+            floatArrayOf(-6f, pathZ(-6f) - 4.4f, 3.0f, 0.45f),
+            floatArrayOf(-92f, pathZ(-92f) + 5.0f, 4.0f, 0.50f),
+            floatArrayOf(Trench.TX - 4.5f, pathZ(Trench.TX) + 6.0f, 3.5f, 0.65f),
+            floatArrayOf(Trench.TX + 4.5f, pathZ(Trench.TX) - 7.0f, 3.5f, 0.65f),
+            floatArrayOf(Trench.TX - 4.0f, pathZ(Trench.TX) + 16.6f, 3.0f, 0.55f),
+            floatArrayOf(Trench.TX + 4.5f, pathZ(Trench.TX) + 17.5f, 3.0f, 0.55f)
+        )
+
         fun pathDist(x: Float, z: Float): Float {
             val s = 18f * 0.03f * cos(x * 0.03f) + 8f * 0.07f * cos(x * 0.07f + 1.3f)
             return abs(z - pathZ(x)) / sqrt(1f + s * s)
@@ -34,6 +59,11 @@ class World {
             out += smoothstep(78f, 100f, edge) * 7f
             // snowdrifts: gentle wind-blown mounds
             out += smoothstep(0.55f, 0.85f, Noise.fbm(x * 0.03f + 5f, z * 0.03f, 2)) * 0.5f
+            // wind-blown ridge along the trail edges, never on the trail itself
+            val trailRidge = smoothstep(2.8f, 4.2f, d) * (1f - smoothstep(5.5f, 7.5f, d))
+            out += trailRidge * (0.6f + 0.4f * Noise.fbm(x * 0.05f + 9f, z * 0.05f, 2)) * 0.35f
+            // fixed drift mounds: trail edges, trench parapet, bunker flanks
+            for (dr in DRIFTS) out += driftBump(x, z, dr[0], dr[1], dr[2], dr[3])
             return out
         }
     }
