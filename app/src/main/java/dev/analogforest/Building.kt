@@ -29,6 +29,8 @@ class Building(x0: Float, side: Float, offset: Float) {
     val floorY: Float
     private val exX: Float; private val exZ: Float   // local x axis in world
     private val ezX: Float; private val ezZ: Float   // local z axis in world
+    // Must be declared before init {}: build() uses them (init order = declaration order).
+    private val X = V3(1f, 0f, 0f); private val Y = V3(0f, 1f, 0f); private val Z = V3(0f, 0f, 1f)
     val segs = ArrayList<Seg>()
     val meshes = Array(MATS) { MeshData() }
 
@@ -103,8 +105,6 @@ class Building(x0: Float, side: Float, offset: Float) {
             else { m.tri(base, base + 2, base + 1); m.tri(base, base + 3, base + 2) }
         }
     }
-
-    private val X = V3(1f, 0f, 0f); private val Y = V3(0f, 1f, 0f); private val Z = V3(0f, 0f, 1f)
 
     /** Axis-aligned (local) box from min to max corner. */
     private fun abox(mat: Int, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float) {
