@@ -1,6 +1,11 @@
 package dev.analogforest
 
 object Shaders {
+    /** Side (texels) of the flashlight shadow map. The GLSL below hard-codes 1.0 / 1024.0 (ShadersTest keeps both in sync). */
+    const val SHADOW_SIZE = 1024
+    /** The muzzle flash light gets its own small depth map, rendered once at the moment of the shot (GLSL: 1.0 / 512.0). */
+    const val FLASH_SHADOW_SIZE = 512
+
     private const val FS_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\n"
 
     /** Used for lit passes and, unchanged, for the shadow pass so wind sway matches. */
@@ -163,35 +168,49 @@ const float LF = 60.0;
 float linZ(float d){ float z = d * 2.0 - 1.0; return 2.0 * LN * LF / (LF + LN - z * (LF - LN)); }
 
 // Soft shadows like a real torch: blocker search (raw depth), penumbra from the 4.5 cm lamp head and the
-// receiver-blocker gap, then a fixed 16-tap hardware-PCF disc. No per-pixel rotation, so no noise.
+// receiver-blocker gap, then a fixed 12-tap hardware-PCF disc. No per-pixel rotation, so no noise.
 float shadowAt(vec3 wp, vec3 N){
   vec4 lp = uLightVP * vec4(wp + N * 0.035, 1.0);
   vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
   if (pc.z >= 1.0) return 1.0;
-  float ts = 1.0 / 2048.0;
+  float ts = 1.0 / 1024.0;
   float ref = pc.z - 0.0007;
   float zr = linZ(pc.z);
   float bsum = 0.0;
   float bcnt = 0.0;
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 8; i++) {
     float fi = float(i);
     float th = fi * 2.39996323;
-    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 12.0) * 8.0 * ts;
+    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 8.0) * 4.0 * ts;
     float d = texture(uShadowRaw, pc.xy + o).r;
     if (d < ref) { bsum += linZ(d); bcnt += 1.0; }
   }
   if (bcnt < 0.5) return 1.0;
   float zb = bsum / bcnt;
   float pen = max(zr - zb, 0.0) * 0.06 / zb;
-  float rad = clamp(pen / (uShadowK * zr), 1.5, 8.0);
+  float rad = clamp(pen / (uShadowK * zr), 1.0, 4.0);
   float s = 0.0;
-  for (int i = 0; i < 16; i++) {
+  for (int i = 0; i < 12; i++) {
     float fi = float(i);
     float th = fi * 2.39996323;
-    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 16.0) * rad * ts;
+    vec2 o = vec2(cos(th), sin(th)) * sqrt((fi + 0.5) / 12.0) * rad * ts;
     s += texture(uShadow, vec3(pc.xy + o, ref));
   }
-  return s / 16.0;
+  return s / 12.0;
+}
+
+uniform sampler2DShadow uFlashSh;   // depth map of the muzzle flash light, rendered once when the shot is fired
+uniform mat4 uFlashVP;
+// 0 = the muzzle flash cannot see this point (wall in between, or outside the map), 1 = it can
+float flashVis(vec3 wp, vec3 N){
+  vec4 lp = uFlashVP * vec4(wp + N * 0.04, 1.0);
+  if (lp.w <= 0.0) return 0.0;
+  vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (pc.x < 0.0 || pc.x > 1.0 || pc.y < 0.0 || pc.y > 1.0 || pc.z > 1.0) return 0.0;
+  float t = 1.0 / 512.0;
+  float ref = pc.z - 0.0008;
+  return 0.25 * (texture(uFlashSh, vec3(pc.xy + vec2(t, t), ref)) + texture(uFlashSh, vec3(pc.xy + vec2(-t, t), ref))
+               + texture(uFlashSh, vec3(pc.xy + vec2(t, -t), ref)) + texture(uFlashSh, vec3(pc.xy - vec2(t, t), ref)));
 }
 
 void main(){
@@ -421,7 +440,7 @@ void main(){
   }
 #if defined(MODE_BUILDING)
   if (uFlashCol.r > 0.0) {
-    // the muzzle flash lights the room for a moment (no shadow map for it; the surface normal keeps it off the far side of walls)
+    // the muzzle flash lights the room for a moment; its shadow map was rendered once at the shot (flashVis)
     vec3 Fd = uFlashPos - vWorld;
     float fr = max(length(Fd), 1e-3);
     vec3 FL = Fd / fr;
@@ -430,7 +449,7 @@ void main(){
     float fal = max(rough * rough, 0.03);
     vec3 fF0 = mix(vec3(f0), albedo, metal);
     vec3 fspec = D_GGX(max(dot(N, FH), 0.0), fal) * V_Smith(max(dot(N, V), 1e-3), FN, fal) * (fF0 + (vec3(1.0) - fF0) * pow(1.0 - max(dot(V, FH), 0.0), 5.0));
-    col += (albedo / PI * (1.0 - metal) + fspec) * uFlashCol * FN / (fr * fr + 0.4);
+    col += (albedo / PI * (1.0 - metal) + fspec) * uFlashCol * (FN / (fr * fr + 0.4)) * flashVis(vWorld, N);
   }
 #endif
   // faint sky mirrored in puddles and metal, strongest at grazing angles
@@ -568,7 +587,7 @@ void main(){
     if (cone > 0.0) {
       vec4 lp = uLightVP * vec4(p, 1.0);
       vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
-      float ts = 1.0 / 2048.0;
+      float ts = 1.0 / 1024.0;
       float sh = 0.25 * (texture(uShadow, vec3(pc.xy + vec2(ts, ts), pc.z - 0.001)) + texture(uShadow, vec3(pc.xy + vec2(-ts, ts), pc.z - 0.001))
                        + texture(uShadow, vec3(pc.xy + vec2(ts, -ts), pc.z - 0.001)) + texture(uShadow, vec3(pc.xy - vec2(ts, ts), pc.z - 0.001)));
       float cosT = dot(Lw, -rd);
@@ -797,6 +816,19 @@ uniform float uDripW;
 uniform float uDripDelay;
 uniform float uDripSeed;
 const float PI = 3.14159265;
+uniform sampler2DShadow uFlashSh;   // depth map of the muzzle flash light, rendered once when the shot is fired
+uniform mat4 uFlashVP;
+// 0 = the muzzle flash cannot see this point (wall in between, or outside the map), 1 = it can
+float flashVis(vec3 wp, vec3 N){
+  vec4 lp = uFlashVP * vec4(wp + N * 0.04, 1.0);
+  if (lp.w <= 0.0) return 0.0;
+  vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (pc.x < 0.0 || pc.x > 1.0 || pc.y < 0.0 || pc.y > 1.0 || pc.z > 1.0) return 0.0;
+  float t = 1.0 / 512.0;
+  float ref = pc.z - 0.0008;
+  return 0.25 * (texture(uFlashSh, vec3(pc.xy + vec2(t, t), ref)) + texture(uFlashSh, vec3(pc.xy + vec2(-t, t), ref))
+               + texture(uFlashSh, vec3(pc.xy + vec2(t, -t), ref)) + texture(uFlashSh, vec3(pc.xy - vec2(t, t), ref)));
+}
 
 float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vnoise(vec2 p){
@@ -835,7 +867,7 @@ vec3 shade(vec3 albedo, vec3 N, vec3 wp, float rough, float specK){
   float FN = max(dot(N, FL), 0.0);
   vec3 FH = normalize(FL + V);
   float fspec = D_GGX(max(dot(N, FH), 0.0), al) * 0.25 / max(max(dot(N, V), 0.05) * FN + 0.02, 0.05) * 0.04 * specK;
-  col += (albedo / PI + vec3(fspec)) * uFlashCol * FN / (fr * fr + 0.4);
+  if (uFlashCol.r > 0.0) col += (albedo / PI + vec3(fspec)) * uFlashCol * (FN / (fr * fr + 0.4)) * flashVis(wp, N);
   return col;
 }
 
@@ -848,7 +880,7 @@ vec3 scatter(vec3 albedo, vec3 wp){
   col += albedo * uLightCol * cone * 0.55 / (r * r + 0.8);
   vec3 Fd = uFlashPos - wp;
   float fr = length(Fd);
-  col += albedo * uFlashCol * 0.5 / (fr * fr + 0.8);
+  if (uFlashCol.r > 0.0) col += albedo * uFlashCol * (0.5 / (fr * fr + 0.8)) * flashVis(wp, vec3(0.0));
   return col;
 }
 

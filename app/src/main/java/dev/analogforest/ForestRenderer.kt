@@ -58,6 +58,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var sceneFbo: Fbo? = null
     private var volFbo: Fbo? = null
     private var shadowFbo: Fbo? = null
+    private var flashFbo: Fbo? = null          // muzzle flash depth map, rendered once at the shot
+    private val flashView = FloatArray(16); private val flashProj = FloatArray(16); private val flashVp = FloatArray(16)
+    private var flashShadowDone = false
+    private val lastLvp = FloatArray(16)       // light matrix of the last shadow-map render
+    private var lastShadowFrame = -100
     private var overlay: Overlay? = null
     private lateinit var fx: FxRenderer
     private var hdr = true
@@ -81,7 +86,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private val cosInner = cos(Math.toRadians(innerDeg.toDouble())).toFloat()
     private val fogDensity = 0.03f
     private val lightPower = 118f
-    private val shadowSize = 2048
+    private val shadowSize = Shaders.SHADOW_SIZE
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Textures.init()
@@ -99,7 +104,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
         for (p in listOf(pTerrain, pBark, pFoliage, pBuild)) {
             p.use()
-            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4); p.i("uAlbC", 5); p.i("uNorC", 6); p.i("uShadowRaw", 7)
+            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4); p.i("uAlbC", 5); p.i("uNorC", 6); p.i("uShadowRaw", 7); p.i("uFlashSh", 8)
         }
         for (p in listOf(pDepth, pDepthI)) { p.use(); p.i("uAlpha", 0) }
         pDust.use(); pDust.i("uShadow", 4)
@@ -151,7 +156,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES30.glBindVertexArray(0)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
 
-        shadowFbo = makeShadow()
+        shadowFbo = makeShadow(shadowSize)
+        flashFbo = makeShadow(Shaders.FLASH_SHADOW_SIZE)
         val sm = IntArray(1)
         GLES30.glGenSamplers(1, sm, 0); rawSampler = sm[0]
         GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
@@ -224,12 +230,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         return Fbo(f[0], color, depth, w, h)
     }
 
-    private fun makeShadow(): Fbo {
+    private fun makeShadow(size: Int): Fbo {
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
         val depth = t[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depth)
-        GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, shadowSize, shadowSize, 0, GLES20.GL_DEPTH_COMPONENT, GLES20.GL_UNSIGNED_INT, null)
+        GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, size, size, 0, GLES20.GL_DEPTH_COMPONENT, GLES20.GL_UNSIGNED_INT, null)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
@@ -243,7 +249,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES30.glDrawBuffers(1, intArrayOf(GLES20.GL_NONE), 0)
         GLES30.glReadBuffer(GLES20.GL_NONE)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        return Fbo(f[0], 0, depth, shadowSize, shadowSize)
+        return Fbo(f[0], 0, depth, size, size)
     }
 
     private fun computeMatrices() {
@@ -323,6 +329,40 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         p.f("uHdr", hdrScale)
         p.f("uTime", game.time)
         p.f("uShadowK", 2f * tan(Math.toRadians(outerDeg * 1.0 + 2.0)).toFloat() / shadowSize)
+        p.mat("uFlashVP", flashVp)
+    }
+
+    /** True when the flashlight shadow map no longer matches the light: it moved, or the swaying leaves need a refresh. */
+    private fun shadowNeedsRedraw(): Boolean {
+        if (frame - lastShadowFrame >= 3) return true
+        for (i in 0 until 16) if (abs(lvp[i] - lastLvp[i]) > 1e-4f) return true
+        return false
+    }
+
+    /**
+     * The one and only shadow computation for the shot's effects (muzzle flash light, plaster, dust, blood): a 512x512
+     * depth map of the static building and ground seen from the muzzle, rendered on the frame the shot is fired and
+     * never again. Foliage is left out (it is outside the house).
+     */
+    private fun renderFlashShadow() {
+        val fbo = flashFbo ?: return
+        val gs = game.gunshot
+        Matrix.setLookAtM(flashView, 0, gs.muzzle.x, gs.muzzle.y, gs.muzzle.z, gs.impact.x, gs.impact.y, gs.impact.z, 0f, 1f, 0f)
+        Matrix.perspectiveM(flashProj, 0, 120f, 1f, 0.15f, 16f)
+        Matrix.multiplyMM(flashVp, 0, flashProj, 0, flashView, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbo.fbo)
+        GLES20.glViewport(0, 0, fbo.w, fbo.h)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        GLES20.glEnable(GLES20.GL_POLYGON_OFFSET_FILL)
+        GLES20.glPolygonOffset(2f, 4f)
+        pDepth.use()
+        pDepth.mat("uVP", flashVp); pDepth.f("uTime", game.time); pDepth.f("uSway", 0f); pDepth.i("uUseAlpha", 0)
+        terrain.draw()
+        for (i in 0 until Building.MATS) if (i != Building.MAT_WEB) buildMesh[i]?.draw()
+        GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -340,7 +380,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
         GLES20.glDisable(GLES20.GL_BLEND)
 
-        // ---- shadow pass ----
+        if (game.gunshot.fired && !flashShadowDone) { flashShadowDone = true; renderFlashShadow() }
+
+        // ---- shadow pass (skipped while the light has not moved) ----
+        if (!lit || shadowNeedsRedraw()) {
+        lastShadowFrame = frame
+        System.arraycopy(lvp, 0, lastLvp, 0, 16)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadow.fbo)
         GLES20.glViewport(0, 0, shadow.w, shadow.h)
         GLES20.glDepthMask(true)
@@ -369,6 +414,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             bushMesh.drawInstanced(bushShadow)
             GLES20.glDisable(GLES20.GL_POLYGON_OFFSET_FILL)
         }
+        }
 
         // ---- scene pass ----
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
@@ -379,6 +425,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES20.glCullFace(GLES20.GL_BACK)
         tex(4, shadow.depth)
         tex(7, shadow.depth); GLES30.glBindSampler(7, rawSampler)
+        flashFbo?.let { tex(8, it.depth) }
 
         pTerrain.use()
         pTerrain.mat("uVP", vp)
@@ -432,7 +479,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pFoliage.f("uSway", 0.5f)
         bushMesh.drawInstanced(bushMain)
 
-        fx.draw(game, FxRenderer.Light(cosOuter, cosInner, game.lightLevel * lightPower, hdrScale, view, vp))
+        fx.draw(game, FxRenderer.Light(cosOuter, cosInner, game.lightLevel * lightPower, hdrScale, view, vp, flashVp))
 
         if (lit && drawDust) {
             val li = game.lightLevel * lightPower

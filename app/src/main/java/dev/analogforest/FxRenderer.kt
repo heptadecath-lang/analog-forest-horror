@@ -17,7 +17,7 @@ class FxRenderer(private val ctx: Context) {
     /** Light state shared with the main renderer, so effects are lit by the same torch. */
     class Light(
         val cosOuter: Float, val cosInner: Float, val intensity: Float, val hdr: Float,
-        val view: FloatArray, val vp: FloatArray,
+        val view: FloatArray, val vp: FloatArray, val flashVp: FloatArray,
     )
 
     private class Dyn(val floats: Int) {
@@ -82,7 +82,7 @@ class FxRenderer(private val ctx: Context) {
         pMote = Prog(Shaders.VS_FX, Shaders.FS_FX, "#define MODE_MOTE 1")
         pFlash = Prog(Shaders.VS_FX, Shaders.FS_FX, "#define MODE_FLASH 1")
         pDecal = Prog(Shaders.VS_FX, Shaders.FS_FX, "#define MODE_DECAL 1")
-        for (p in listOf(pShard, pCloud, pMote, pFlash, pDecal)) { p.use(); p.i("uTex", 0); p.i("uNor", 1) }
+        for (p in listOf(pShard, pCloud, pMote, pFlash, pDecal)) { p.use(); p.i("uTex", 0); p.i("uNor", 1); p.i("uFlashSh", 8) }
 
         val a = IntArray(1)
         GLES20.glGenBuffers(1, a, 0)
@@ -173,6 +173,7 @@ class FxRenderer(private val ctx: Context) {
         p.use()
         val bs = CameraMath.basis(g.fx, g.fy, g.fz, g.roll)
         p.mat("uVP", l.vp)
+        p.mat("uFlashVP", l.flashVp)
         p.f3("uCam", g.ex, g.ey, g.ez)
         p.f3("uCamRight", bs[0], bs[1], bs[2])
         p.f3("uCamUp", bs[3], bs[4], bs[5])
