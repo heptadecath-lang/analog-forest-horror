@@ -32,8 +32,9 @@ ROLES = {
                  ["plank", "wood"], ["tile", "bark", "cork", "wood_floor_tiles"]),
     "metal":    (["rusty_metal_02", "rusty_metal", "rust_coarse_01", "corrugated_iron", "metal_plate", "green_metal_rust"],
                  ["rust", "corrugated", "metal"], ["tile", "gold", "copper"]),
-    "mold":     (["mossy_brick", "moss_wood", "mud_forest", "forest_leaves_02", "brown_mud_leaves_01"],
-                 ["mold", "mould", "moss", "algae", "lichen", "grime"], ["rock_wall", "tile"]),
+    # mold is blended over walls and floor, so it must have no structure of its own (no bricks, planks, tiles)
+    "mold":     (["mud_forest", "moss_ground", "mossy_ground", "brown_mud_leaves_01"],
+                 ["mold", "mould", "moss", "algae", "lichen", "grime"], ["rock_wall", "tile", "brick", "wood", "plank", "stone_wall"]),
 }
 MAPS = {"Diffuse": "diff", "nor_gl": "nor", "Rough": "rough"}
 
