@@ -87,6 +87,10 @@ uniform float uHdr;
 uniform vec2 uTexScale;
 uniform float uMold;
 uniform float uFloorY;
+uniform float uKind;     // building material: 0 concrete, 1 plaster, 2 wood, 3 metal, 4 floor, 5 glass
+uniform vec2 uBldO;      // building origin in world XZ
+uniform vec2 uBldEx;     // building local x axis in world XZ
+uniform vec2 uBldEz;     // building local z axis in world XZ
 
 const float PI = 3.14159265;
 
@@ -110,6 +114,17 @@ float pathZ(float x){ return 18.0 * sin(x * 0.03) + 8.0 * sin(x * 0.07 + 1.3); }
 float pathD(vec2 p){
   float s = 18.0 * 0.03 * cos(p.x * 0.03) + 8.0 * 0.07 * cos(p.x * 0.07 + 1.3);
   return abs(p.y - pathZ(p.x)) / sqrt(1.0 + s * s);
+}
+
+// Thin meandering cracks: contour lines of warped value noise, a main crack plus finer branches.
+float crackLine(vec2 p){
+  vec2 w = p + vec2(vnoise(p * 1.7), vnoise(p * 1.7 + 9.1)) * 0.9;
+  float n1 = vnoise(w * 0.9);
+  float n2 = vnoise(w * 2.1 + 3.7);
+  float c1 = 1.0 - smoothstep(0.0, 0.02, abs(n1 - 0.5));
+  float c2 = 1.0 - smoothstep(0.0, 0.011, abs(n2 - 0.5));
+  float mask = smoothstep(0.35, 0.62, vnoise(p * 0.35 + 17.0));
+  return clamp(c1 + 0.55 * c2, 0.0, 1.0) * mask;
 }
 
 vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 tn){
@@ -191,6 +206,16 @@ void main(){
     a = mix(a, b, pm);
     tn = mix(tn, tb, pm);
   }
+  if (uSecond > 0.5) {
+    // wild grass in patches away from the trail, blended into the leaf litter
+    float gm = smoothstep(0.46, 0.64, vnoise(wxz * 0.11 + vec2(5.3, 1.7))) * (1.0 - pm);
+    if (gm > 0.001) {
+      vec2 g3 = wxz * uTexScale.x * 0.9 + vec2(0.21, 0.67);
+      vec4 gg = texture(uAlbC, g3);
+      a = mix(a, vec4(gg.rgb * 0.75, gg.a), gm);
+      tn = mix(tn, texture(uNorC, g3).xyz * 2.0 - 1.0, gm);
+    }
+  }
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, g1, tn);
@@ -226,10 +251,68 @@ void main(){
   float stain = smoothstep(0.50, 0.82, streak) * smoothstep(0.6, 2.6, hgt);
   float grime = mix(0.55, 1.0, smoothstep(0.0, 0.9, hgt));
   a.rgb *= (1.0 - 0.5 * stain) * grime;
+  vec2 dq = vWorld.xz - uBldO;
+  vec2 bl = vec2(dot(dq, uBldEx), dot(dq, uBldEz));   // building frame, metres
+  if (uKind < 1.5 || (uKind > 3.5 && uKind < 4.5)) {
+    // cracks in plaster, concrete and the floor
+    float crk = crackLine(vUv);
+    a.rgb *= 1.0 - 0.78 * crk;
+    tn = vec3(tn.xy * (1.0 + 1.4 * crk), tn.z * (1.0 - 0.5 * crk));
+  }
+  if (uKind < 1.5) {
+    // rust running down the walls from the pipes and the roofline
+    float rs = smoothstep(0.78, 0.92, vnoise(vec2(along * 3.1 + 11.0, vWorld.y * 0.12))) * smoothstep(0.5, 2.4, hgt);
+    a.rgb = mix(a.rgb, vec3(0.17, 0.07, 0.028) * (0.6 + 0.8 * vnoise(vUv * 30.0)), rs * 0.6);
+  }
+  if (uKind > 2.5 && uKind < 3.5) {
+    // rusty metal: blotchy orange-brown oxide over the bare steel
+    float rn = vnoise(vUv * 3.0) * 0.6 + vnoise(vUv * 11.0) * 0.4;
+    float rust = smoothstep(0.42, 0.7, rn);
+    a.rgb = mix(a.rgb, vec3(0.21, 0.08, 0.026) * (0.6 + 0.8 * vnoise(vUv * 40.0)), rust * 0.55);
+    a.a = mix(a.a, 0.85, rust);
+  }
+  if (uKind > 1.5 && uKind < 2.5) {
+    // scratches in the wood: long thin pale lines
+    vec2 sp = vec2(vUv.x * 47.0 + vUv.y * 3.0, vUv.y * 1.7 - vUv.x * 2.1);
+    float sc = smoothstep(0.90, 0.99, vnoise(sp)) * smoothstep(0.35, 0.65, vnoise(vUv * 2.0 + 4.0));
+    a.rgb += sc * 0.07;
+    tn.xy += (vec2(vnoise(sp + 3.0), vnoise(sp + 7.0)) - 0.5) * sc * 0.8;
+  }
+  if (uKind > 3.5 && uKind < 4.5) {
+    // dust on the floor: thicker in the corners and patchy, wiped clean by a trail of footprints from the door
+    float dn = vnoise(vUv * 1.3) * 0.6 + vnoise(vUv * 6.0) * 0.4;
+    float dust = smoothstep(0.25, 0.75, dn) * 0.55;
+    float eg = min(5.0 - abs(bl.x), 3.5 - abs(bl.y));
+    dust = clamp(dust + (1.0 - smoothstep(0.0, 0.6, eg)) * 0.35, 0.0, 1.0);
+    float fp = 0.0;
+    float zz = bl.y + 3.2;
+    if (zz > 0.0 && zz < 4.4 && abs(bl.x) < 0.6) {
+      float fid = floor(zz / 0.62);
+      float fcz = (fid + 0.5) * 0.62;
+      float fsd = (mod(fid, 2.0) < 0.5) ? -1.0 : 1.0;
+      vec2 fq = vec2((bl.x - fsd * 0.11 - (vnoise(vec2(fid, 1.0)) - 0.5) * 0.12) / (0.062 + 0.012 * smoothstep(-0.1, 0.1, zz - fcz)), (zz - fcz) / 0.15);
+      fp = 1.0 - smoothstep(0.55, 1.0, dot(fq, fq));
+    }
+    dust *= 1.0 - fp;
+    a.rgb = mix(a.rgb, vec3(0.20, 0.19, 0.17), dust * 0.6);
+    a.rgb *= 1.0 - 0.35 * fp;
+    a.a = mix(a.a, 0.97, dust);
+    tn.xy *= 1.0 - 0.45 * dust;
+  }
   tn.xy *= 1.5;   // stronger relief so cracks and flaking read in the grazing flashlight
   albedo = a.rgb;
   rough = a.a;
+  if (uKind > 4.5) {
+    // broken glass: near-black, very smooth, every shard tilted a little differently so they glint one by one
+    albedo = vec3(0.03, 0.045, 0.04);
+    rough = 0.04;
+    tn = vec3(0.0, 0.0, 1.0);
+  }
   N = perturb(Ng, vWorld, uv, tn);
+  if (uKind > 4.5) {
+    vec2 gc = floor(vWorld.xz * 45.0 + vWorld.y * 20.0);
+    N = normalize(N + (vec3(hash21(gc), hash21(gc + 7.3), hash21(gc + 13.1)) - 0.5) * 0.35);
+  }
 #elif defined(MODE_BARK)
   vec4 a = texture(uAlbA, vUv);
   vec3 tn = texture(uNorA, vUv).xyz * 2.0 - 1.0;
