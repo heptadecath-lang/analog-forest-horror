@@ -92,6 +92,7 @@ uniform vec2 uBldO;      // building origin in world XZ
 uniform vec2 uBldEx;     // building local x axis in world XZ
 uniform vec2 uBldEz;     // building local z axis in world XZ
 uniform float uMoon;     // moonlight strength coming through the openings
+uniform float uWet;      // how wet everything is after the rain, 0..1
 
 // Openings of the house in its own frame (x, height, z): front door, 2 front windows, back window, collapse, west window, east door.
 const vec3 WIN[7] = vec3[7](vec3(0.0, 1.1, -3.5), vec3(-2.95, 1.5, -3.5), vec3(2.95, 1.5, -3.5), vec3(1.6, 1.5, 3.5),
@@ -196,6 +197,9 @@ void main(){
   vec3 albedo;
   float rough;
   vec3 N;
+  float metal = 0.0;    // 0 dielectric .. 1 bare metal
+  float f0 = 0.04;      // reflectance at normal incidence of dielectrics (glass is higher)
+  float puddle = 0.0;   // standing water: mirror-smooth, flat, reflects the faint sky
 #if defined(MODE_TERRAIN)
   vec2 wxz = vWorld.xz;
   float d = pathD(wxz) + (vnoise(wxz * 0.6) - 0.5) * 1.4 + (vnoise(wxz * 2.5) - 0.5) * 0.5;
@@ -222,6 +226,12 @@ void main(){
       tn = mix(tn, texture(uNorC, g3).xyz * 2.0 - 1.0, gm);
     }
   }
+  // wet ground after the rain: darker, glossier, puddles in the hollows of the trail and the leaf litter
+  float pud = smoothstep(0.60, 0.68, vnoise(wxz * 0.55 + 4.0) * 0.7 + vnoise(wxz * 2.3) * 0.3) * mix(0.35, 1.0, pm) * uWet;
+  a.rgb *= (1.0 - 0.3 * uWet) * (1.0 - 0.5 * pud);
+  a.a = mix(a.a * (1.0 - 0.35 * uWet), 0.04, pud);
+  tn = mix(tn, vec3(0.0, 0.0, 1.0), pud);
+  puddle = pud;
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, g1, tn);
@@ -269,6 +279,9 @@ void main(){
     // rust running down the walls from the pipes and the roofline
     float rs = smoothstep(0.78, 0.92, vnoise(vec2(along * 3.1 + 11.0, vWorld.y * 0.12))) * smoothstep(0.5, 2.4, hgt);
     a.rgb = mix(a.rgb, vec3(0.17, 0.07, 0.028) * (0.6 + 0.8 * vnoise(vUv * 30.0)), rs * 0.6);
+    float damp = uWet * (1.0 - smoothstep(0.0, 0.9, hgt));   // rising damp at the base of the walls
+    a.rgb *= 1.0 - 0.3 * damp;
+    a.a *= 1.0 - 0.3 * damp;
   }
   if (uKind > 2.5 && uKind < 3.5) {
     // rusty metal: blotchy orange-brown oxide over the bare steel
@@ -276,6 +289,7 @@ void main(){
     float rust = smoothstep(0.42, 0.7, rn);
     a.rgb = mix(a.rgb, vec3(0.21, 0.08, 0.026) * (0.6 + 0.8 * vnoise(vUv * 40.0)), rust * 0.55);
     a.a = mix(a.a, 0.85, rust);
+    metal = clamp(0.9 * (1.0 - rust) + 0.05, 0.0, 1.0);   // bare steel is a mirror-ish metal, rust is a dull dielectric
   }
   if (uKind > 1.5 && uKind < 2.5) {
     // scratches in the wood: long thin pale lines
@@ -283,6 +297,7 @@ void main(){
     float sc = smoothstep(0.90, 0.99, vnoise(sp)) * smoothstep(0.35, 0.65, vnoise(vUv * 2.0 + 4.0));
     a.rgb += sc * 0.07;
     tn.xy += (vec2(vnoise(sp + 3.0), vnoise(sp + 7.0)) - 0.5) * sc * 0.8;
+    a.a = max(a.a, 0.82);   // wood stays matte
   }
   if (uKind > 3.5 && uKind < 4.5) {
     // dust on the floor: thicker in the corners and patchy, wiped clean by a trail of footprints from the door
@@ -304,6 +319,15 @@ void main(){
     a.rgb *= 1.0 - 0.35 * fp;
     a.a = mix(a.a, 0.97, dust);
     tn.xy *= 1.0 - 0.45 * dust;
+    // rain blown in through the collapse and the back window: damp floor everywhere, puddles near the openings
+    float rz = clamp(smoothstep(5.5, 1.2, distance(bl, vec2(-3.3, 2.4))) + smoothstep(2.6, 0.5, distance(bl, vec2(1.6, 3.0))), 0.0, 1.0);
+    float pn = vnoise(bl * 0.9 + 3.0) * 0.65 + vnoise(bl * 3.1) * 0.35;
+    float pd = smoothstep(0.48, 0.56, pn) * rz * uWet;
+    float wt = max(pd, 0.3 * uWet * (1.0 - dust * 0.5));
+    a.rgb *= 1.0 - 0.4 * wt;
+    a.a = mix(a.a * (1.0 - 0.45 * wt), 0.04, pd);
+    tn = mix(tn, vec3(0.0, 0.0, 1.0), pd);
+    puddle = pd;
   }
   tn.xy *= 1.5;   // stronger relief so cracks and flaking read in the grazing flashlight
   albedo = a.rgb;
@@ -312,6 +336,7 @@ void main(){
     // broken glass: near-black, very smooth, every shard tilted a little differently so they glint one by one
     albedo = vec3(0.03, 0.045, 0.04);
     rough = 0.04;
+    f0 = 0.09;
     tn = vec3(0.0, 0.0, 1.0);
   }
   N = perturb(Ng, vWorld, uv, tn);
@@ -367,12 +392,18 @@ void main(){
     float NdH = max(dot(N, H), 0.0);
     float VdH = max(dot(V, H), 0.0);
     float al = max(rough * rough, 0.03);
-    vec3 F = vec3(0.04) + vec3(0.96) * pow(1.0 - VdH, 5.0);
+    vec3 F0 = mix(vec3(f0), albedo, metal);
+    vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - VdH, 5.0);
     vec3 spec = D_GGX(NdH, al) * V_Smith(NdV, NdL, al) * F;
-    vec3 diff = albedo / PI * (vec3(1.0) - F);
+    vec3 diff = albedo / PI * (vec3(1.0) - F) * (1.0 - metal);
     vec3 rad = uLightCol * cone * sh / (r * r + 0.2);
     col += (diff + spec) * rad * NdL;
   }
+  // faint sky mirrored in puddles and metal, strongest at grazing angles
+  float nvE = max(dot(N, V), 0.0);
+  float frE = 0.02 + 0.98 * pow(1.0 - nvE, 5.0);
+  col += (puddle + 0.4 * metal) * frE * vec3(0.55, 0.72, 1.0) * uMoon * 0.6;
+  col += metal * albedo * uMoon * 0.5 * vec3(0.55, 0.72, 1.0);
   outColor = vec4(col * uHdr, 1.0);
 }
 """

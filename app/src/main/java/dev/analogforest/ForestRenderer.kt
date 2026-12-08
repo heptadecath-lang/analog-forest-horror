@@ -313,6 +313,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         p.f("uCosInner", cosInner)
         p.f("uAmbient", 0.0008f)
         p.f("uMoon", 0.006f)
+        p.f("uWet", 0.85f)
         p.f("uHdr", hdrScale)
         p.f("uTime", game.time)
         p.f("uShadowK", 2f * tan(Math.toRadians(outerDeg * 1.0 + 2.0)).toFloat() / shadowSize)
