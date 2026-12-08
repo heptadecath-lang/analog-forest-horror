@@ -60,11 +60,12 @@ def tint(im, rgb, gain=1.0, alpha=1.0):
 # ---------------- blood ----------------
 save(oga("/content/blood-splat", "blood_splat.png"), "blood/blood_splatter_01.png")
 save(oga("/node/52811", "blood_0.png"), "blood/blood_spray_01.png")
-save(oga("/node/52811", "blood_1.png"), "blood/blood_spray_02.png")
 sh = oga("/content/animations-blood-splatter-1", "SHARE BLOOD 1.png")
 a = np.asarray(sh).copy()
 red = a[..., 0].astype(int) > a[..., 1].astype(int) * 1.25   # keep the red sprites, drop the green variant
 a[..., 3] = np.where(red, a[..., 3], 0)
+v = a[..., 0].astype(np.float32) / 255.0                     # the source is bright orange: remap to dark blood red
+a[..., 0] = (24 + v * 118).astype(np.uint8); a[..., 1] = (v * 7).astype(np.uint8); a[..., 2] = (v * 7).astype(np.uint8)
 save(Image.fromarray(a, "RGBA"), "blood/blood_splash_sheet.png")
 
 # ---------------- muzzle flash ----------------
