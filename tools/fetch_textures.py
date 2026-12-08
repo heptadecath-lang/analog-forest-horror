@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Downloads CC0 PBR textures (1k JPG) from Poly Haven into app/src/main/assets/tex/.
 
-Roles used by the abandoned-building level: concrete, plaster, wood, metal, mold.
+Forest roles: ground, path, bark (used by ForestRenderer).
+Building roles: concrete, plaster, wood, metal, mold (abandoned building).
 For each role the script tries preferred asset ids first, then searches the Poly Haven
 listing (id, tags, categories) by keyword, most downloaded first. A role that cannot be
 downloaded is skipped; the game then uses a procedural fallback texture for it."""
@@ -13,6 +14,13 @@ UA = {"User-Agent": "analog-forest-horror/0.2 (github.com/heptadecath-lang/analo
 
 # role -> (preferred ids, keywords, excluded words)
 ROLES = {
+    # forest (listed first so they win shared candidates such as forest_leaves_*)
+    "ground":   (["forest_leaves_02", "forest_leaves_04", "forrest_ground_01", "brown_mud_leaves_01", "forest_ground_04"],
+                 ["forest", "leaves", "ground"], ["tile", "brick", "paving", "wood_floor"]),
+    "path":     (["brown_mud_02", "dirt_floor", "rocky_trail", "brown_mud", "aerial_mud_1", "muddy_ground"],
+                 ["mud", "dirt", "trail", "soil"], ["tile", "brick", "paving"]),
+    "bark":     (["bark_brown_02", "bark_brown_01", "pine_bark", "bark_willow_02", "tree_bark_03"],
+                 ["bark"], ["tile"]),
     "concrete": (["concrete_floor_worn_001", "concrete_floor_02", "dirty_concrete", "concrete_wall_008", "concrete_wall_003",
                   "concrete_floor_painted", "rough_concrete"],
                  ["concrete", "cement"], ["tile", "brick", "paving"]),
