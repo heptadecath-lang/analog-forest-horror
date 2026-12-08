@@ -2,7 +2,6 @@
 """Downloads CC0 PBR textures (1k JPG) from Poly Haven into app/src/main/assets/tex/.
 
 Forest roles: ground, path, bark, grass (used by ForestRenderer).
-Building roles: concrete, floor, plaster, plaster2, wood, metal, mold (abandoned building).
 For each role the script tries preferred asset ids first, then searches the Poly Haven
 listing (id, tags, categories) by keyword, most downloaded first. A role that cannot be
 downloaded is skipped; the game then uses a procedural fallback texture for it."""
@@ -24,31 +23,6 @@ ROLES = {
     # patches of wild grass blended into the forest floor by the terrain shader
     "grass":    (["grass_path_2", "grass_path_3", "aerial_grass_rock", "forrest_ground_03", "grass_medium_01", "rocky_terrain_02"],
                  ["grass", "meadow", "lawn"], ["tile", "brick", "paving", "wall", "wood"]),
-    # slab, front step and rubble: cracked cast concrete
-    "concrete": (["cracked_concrete", "concrete_layers", "concrete_floor_worn_001", "concrete_floor_02", "dirty_concrete",
-                  "concrete_wall_003", "rough_concrete"],
-                 ["concrete", "cement"], ["tile", "brick", "paving"]),
-    # interior floor: worn, stained concrete. A different asset from the slab so the floor and the rubble do not look alike.
-    "floor":    (["concrete_floor_worn_001", "concrete_floor_02", "concrete_floor_painted", "dirty_concrete", "concrete_floor_01",
-                  "concrete_layers", "rough_concrete"],
-                 ["concrete", "floor", "cement"], ["tile", "brick", "paving", "wall", "wood"]),
-    # walls, main layer: brick under chipped plaster. Smooth painted plaster looked like a flat grey box, so it is last.
-    "plaster":  (["damaged_plaster", "plastered_wall", "concrete_wall_008", "yellow_plaster_02", "peeling_painted_plaster",
-                  "red_plaster_weathered", "plaster_grey_04", "painted_plaster_wall", "beige_wall_001", "beige_wall_002"],
-                 ["plaster", "stucco", "peeling", "painted wall", "beige_wall"], ["brick", "tile", "stone", "wood"]),
-    # walls, second layer: blended over the first in the shader to break up tiling and vary the damage
-    "plaster2": (["plastered_wall", "concrete_wall_008", "yellow_plaster_02", "plaster_grey_04", "red_plaster_weathered",
-                  "beige_wall_001", "concrete_layers"],
-                 ["plaster", "stucco", "cracked", "concrete"], ["brick", "tile", "stone", "wood", "floor"]),
-    "wood":     (["wood_floor_deck", "wood_planks_dirt", "old_planks_02", "wood_plank_wall", "dark_wood", "planks_brown_10",
-                  "wood_planks_grey", "wood_table_001"],
-                 ["plank", "wood"], ["tile", "bark", "cork", "wood_floor_tiles"]),
-    "metal":    (["rusty_metal_02", "rusty_metal", "rust_coarse_01", "corrugated_iron", "metal_plate", "green_metal_rust"],
-                 ["rust", "corrugated", "metal"], ["tile", "gold", "copper"]),
-    # mold is blended over walls and floor, so it must have no structure of its own. The shader keeps only its
-    # luminance and tints it green-black, so any dark organic ground photo works.
-    "mold":     (["mud_forest", "moss_ground", "mossy_ground", "brown_mud_leaves_01"],
-                 ["mold", "mould", "moss", "algae", "lichen", "grime"], ["rock_wall", "tile", "brick", "wood", "plank", "stone_wall"]),
 }
 MAPS = {"Diffuse": "diff", "nor_gl": "nor", "Rough": "rough"}
 

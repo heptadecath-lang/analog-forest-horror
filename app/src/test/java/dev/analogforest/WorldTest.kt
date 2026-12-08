@@ -24,33 +24,21 @@ class WorldTest {
     }
 
     @Test
-    fun buildingIsSane() {
+    fun trenchIsSane() {
         val w = World()
-        val b = w.building
-        for (m in 0 until Building.MATS) {
-            assertTrue("building material $m is empty", !b.meshes[m].isEmpty())
-            check16("building$m", b.meshes[m])
+        val t = w.trench
+        for (m in 0 until Trench.MATS) {
+            assertTrue("trench material $m is empty", !t.meshes[m].isEmpty())
+            check16("trench$m", t.meshes[m])
         }
-        assertTrue(b.segs.isNotEmpty())
-        for (t in w.trees) assertTrue("tree inside building", b.footprintDist(t.x, t.z) >= 2f)
-        // standing on the floor inside, walking height is the floor
-        val (cx, cz) = b.toWorldXZ(-2f, 0f)
-        assertTrue(kotlin.math.abs(w.groundAt(cx, cz) - b.floorY) < 0.01f)
-        // spawn: 10 m in front of the door, facing it, nothing in between (issue #8)
-        val (sx, sz, yaw) = b.spawn()
-        val (px, pz) = b.collide(sx, sz, 0.3f)
-        assertTrue(px == sx && pz == sz)
-        val (dx, dz) = b.toWorldXZ(0f, -Building.HD)
-        val dist = kotlin.math.hypot(dx - sx, dz - sz)
-        assertTrue("spawn is $dist m from the door", kotlin.math.abs(dist - 10f) < 0.01f)
-        val f = CameraMath.forward(yaw, 0f)
-        assertTrue("spawn must face the door", (f[0] * (dx - sx) + f[2] * (dz - sz)) / dist > 0.999f)
-        for (t in w.trees) {
-            assertTrue("tree on the approach at ${t.x},${t.z}", !b.inApproach(t.x, t.z, 0f))
-            // trunk must not block the line spawn -> door
-            val ax = dx - sx; val az = dz - sz
-            val k = (((t.x - sx) * ax + (t.z - sz) * az) / (dist * dist)).coerceIn(0f, 1f)
-            assertTrue("tree blocks the view of the door", kotlin.math.hypot(sx + ax * k - t.x, sz + az * k - t.z) > 1.2f)
+        assertTrue(t.segs.isNotEmpty())
+        for (tree in w.trees) {
+            assertTrue("tree inside trench", t.trenchDist(tree.x, tree.z) >= 2f)
+            assertTrue("tree inside bunker", t.bunkerDist(tree.x, tree.z) >= 2f)
         }
+        // the trench floor is carved down to floorY at the trench centre
+        assertTrue(kotlin.math.abs(w.groundAt(Trench.TX, t.tz) - t.floorY) < 0.01f)
+        // spawn is on the trail, clear of the trench
+        assertTrue(t.trenchDist(-92f, World.pathZ(-92f)) > 2f)
     }
 }

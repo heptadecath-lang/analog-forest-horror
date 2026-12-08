@@ -32,33 +32,35 @@ class World {
             var out = lerp(h, pathH, w)
             val edge = max(abs(x), abs(z))
             out += smoothstep(78f, 100f, edge) * 7f
+            // snowdrifts: gentle wind-blown mounds
+            out += smoothstep(0.55f, 0.85f, Noise.fbm(x * 0.03f + 5f, z * 0.03f, 2)) * 0.5f
             return out
         }
     }
+
+    val trench = Trench()
 
     val heights = FloatArray(N * N)
     val trees = ArrayList<Tree>()
     val bushes = ArrayList<Bush>()
     val treeCells = Array(GC * GC) { ArrayList<Int>() }
 
-    /** Abandoned house ~30 m ahead of spawn, front wall ~7 m from the trail centre (issue #3). */
-    val building = Building(-62f, 1f, 10.6f)
-
     init {
         for (iz in 0 until N) for (ix in 0 until N) {
             val x = ix - HALF; val z = iz - HALF
-            val h = rawHeight(x, z)
-            // flatten the ground around the slab so it sits ~18 cm proud of the soil
-            val d = building.footprintDist(x, z)
-            val k = 1f - smoothstep(0.3f, 3.5f, d)
-            heights[iz * N + ix] = lerp(h, building.floorY - 0.18f, k)
+            var h = rawHeight(x, z)
+            // carve the trench down to its floor, flatten the bunker footprint
+            val td = trench.trenchDist(x, z)
+            h = lerp(h, trench.floorY, 1f - smoothstep(0f, 1.2f, td))
+            val bd = trench.bunkerDist(x, z)
+            h = lerp(h, trench.floorY, 1f - smoothstep(0f, 1.0f, bd))
+            heights[iz * N + ix] = h
         }
         populate()
     }
 
-    /** Walking height: building floor inside the footprint, terrain elsewhere. */
-    fun groundAt(x: Float, z: Float): Float =
-        if (building.inside(x, z)) max(building.floorY, heightAt(x, z)) else heightAt(x, z)
+    /** Walking height is the terrain height. */
+    fun groundAt(x: Float, z: Float): Float = heightAt(x, z)
 
     fun heightAt(x: Float, z: Float): Float {
         val fx = (x + HALF).coerceIn(0f, N - 1.001f)
@@ -87,7 +89,7 @@ class World {
             val z = (rnd.nextFloat() * 2f - 1f) * (HALF - 1.5f)
             if (pathDist(x, z) < 2.6f) continue
             if (hypot(x - spawnX, z - spawnZ) < 5f) continue
-            if (building.footprintDist(x, z) < 2.0f || building.inApproach(x, z, 0.6f)) continue
+            if (trench.trenchDist(x, z) < 2.0f || trench.bunkerDist(x, z) < 2.0f) continue
             val dens = 0.25f + 0.75f * smoothstep(0.35f, 0.6f, Noise.fbm(x * 0.025f + 11f, z * 0.025f, 3))
             val edge = max(abs(x), abs(z)) > 86f
             if (!edge && rnd.nextFloat() > dens) continue
@@ -119,8 +121,8 @@ class World {
                 val z = pathZ(x) + side * (2.9f + rnd.nextFloat() * 3.6f)
                 if (abs(z) > HALF - 1.5f || pathDist(x, z) < 2.4f) continue
                 if (hypot(x - spawnX, z - spawnZ) < 5f) continue
-                if (building.footprintDist(x, z) < 2.0f || building.inApproach(x, z, 0.6f)) continue
-                val cx = cellOf(x); val cz = cellOf(z)
+                if (trench.trenchDist(x, z) < 2.0f || trench.bunkerDist(x, z) < 2.0f) continue
+                    val cx = cellOf(x); val cz = cellOf(z)
                 var ok = true
                 loop2@ for (a in -1..1) for (b in -1..1) {
                     val ax = cx + a; val bz = cz + b
@@ -145,7 +147,7 @@ class World {
             val z = (rnd.nextFloat() * 2f - 1f) * (HALF - 1.5f)
             if (pathDist(x, z) < 1.7f) continue
             if (hypot(x - spawnX, z - spawnZ) < 3f) continue
-            if (building.footprintDist(x, z) < 0.8f || building.inApproach(x, z, 0f)) continue
+            if (trench.trenchDist(x, z) < 1.0f || trench.bunkerDist(x, z) < 1.0f) continue
             if (rnd.nextFloat() > 0.2f + 0.8f * Noise.fbm(x * 0.05f, z * 0.05f + 40f, 2)) continue
             bushes.add(Bush(x, heightAt(x, z) - 0.05f, z, rnd.nextFloat() * 6.283f, 0.7f + rnd.nextFloat() * 1.0f, rnd.nextFloat()))
         }
