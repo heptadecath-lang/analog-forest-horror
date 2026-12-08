@@ -36,9 +36,21 @@ class WorldTest {
         // standing on the floor inside, walking height is the floor
         val (cx, cz) = b.toWorldXZ(-2f, 0f)
         assertTrue(kotlin.math.abs(w.groundAt(cx, cz) - b.floorY) < 0.01f)
-        // the spawn point must not be blocked by walls
-        val sx = -92f; val sz = World.pathZ(sx)
+        // spawn: 10 m in front of the door, facing it, nothing in between (issue #8)
+        val (sx, sz, yaw) = b.spawn()
         val (px, pz) = b.collide(sx, sz, 0.3f)
         assertTrue(px == sx && pz == sz)
+        val (dx, dz) = b.toWorldXZ(0f, -Building.HD)
+        val dist = kotlin.math.hypot(dx - sx, dz - sz)
+        assertTrue("spawn is $dist m from the door", kotlin.math.abs(dist - 10f) < 0.01f)
+        val f = CameraMath.forward(yaw, 0f)
+        assertTrue("spawn must face the door", (f[0] * (dx - sx) + f[2] * (dz - sz)) / dist > 0.999f)
+        for (t in w.trees) {
+            assertTrue("tree on the approach at ${t.x},${t.z}", !b.inApproach(t.x, t.z, 0f))
+            // trunk must not block the line spawn -> door
+            val ax = dx - sx; val az = dz - sz
+            val k = (((t.x - sx) * ax + (t.z - sz) * az) / (dist * dist)).coerceIn(0f, 1f)
+            assertTrue("tree blocks the view of the door", kotlin.math.hypot(sx + ax * k - t.x, sz + az * k - t.z) > 1.2f)
+        }
     }
 }

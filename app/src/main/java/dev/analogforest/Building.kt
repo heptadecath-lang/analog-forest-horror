@@ -19,6 +19,7 @@ class Building(x0: Float, side: Float, offset: Float) {
         const val HD = 3.5f    // half depth
         const val WALL_H = 2.8f
         const val THICK = 0.25f
+        const val SPAWN_DIST = 10f
     }
 
     /** 2D wall segment in world XZ for collision. */
@@ -69,6 +70,20 @@ class Building(x0: Float, side: Float, offset: Float) {
         val dx = max(abs(lx) - (HL + 0.2f), 0f)
         val dz = max(abs(lz) - (HD + 0.2f), 0f)
         return sqrt(dx * dx + dz * dz)
+    }
+
+    /** Player spawn: SPAWN_DIST m in front of the front door, facing it. Returns (x, z, yaw). Issue #8. */
+    fun spawn(): Triple<Float, Float, Float> {
+        val (x, z) = toWorldXZ(0f, -HD - SPAWN_DIST)
+        return Triple(x, z, atan2(ezZ, ezX))   // forward = local +z, toward the door
+    }
+
+    /** True where trees/bushes must not grow: the line of sight from the spawn to the door. */
+    fun inApproach(wx: Float, wz: Float, margin: Float): Boolean {
+        val (lx, lz) = toLocal(wx, wz)
+        val inCorridor = abs(lx) < 2.6f + margin && lz < -HD && lz > -HD - SPAWN_DIST - 2.5f - margin
+        val (sx, sz) = toWorldXZ(0f, -HD - SPAWN_DIST)
+        return inCorridor || hypot(wx - sx, wz - sz) < 3.5f + margin
     }
 
     fun inside(wx: Float, wz: Float): Boolean {

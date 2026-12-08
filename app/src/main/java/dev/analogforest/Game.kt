@@ -22,9 +22,10 @@ class Game {
 
     // --- state ---
     var time = 0f
-    var px = -92f
-    var pz = World.pathZ(-92f)
-    var yaw = 0f
+    private val spawn = world.building.spawn()   // 10 m in front of the house door, facing it (issue #8)
+    var px = spawn.first
+    var pz = spawn.second
+    var yaw = spawn.third
     var pitch = 0f
     private var speed = 0f
     private var stepPhase = 0f
@@ -63,6 +64,8 @@ class Game {
 
     init {
         eyeSmooth = world.groundAt(px, pz) + 1.65f
+        // flashlight starts aimed where the camera looks (at the door), not along +X
+        sfx = cos(yaw); sfy = 0f; sfz = sin(yaw)
     }
 
     fun clockSeconds(): Int = floor(time).toInt()
