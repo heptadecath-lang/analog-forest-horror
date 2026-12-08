@@ -85,6 +85,16 @@ uniform float uFloorY;
 
 const float PI = 3.14159265;
 
+// Real flashlight profile (issue #8): sharp rim at the outer angle, bright hotspot, dim spill.
+float beamProfile(float cosA){
+  float a = acos(clamp(cosA, -1.0, 1.0));
+  float ao = acos(uCosOuter);
+  float ah = acos(uCosInner);
+  float rim = 1.0 - smoothstep(ao - 0.012, ao, a);
+  float hot = exp(-(a * a) / (ah * ah));
+  return rim * (0.16 + 0.84 * hot);
+}
+
 float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
 float vnoise(vec2 p){
   vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -196,7 +206,7 @@ void main(){
   vec3 Ldir = Ld / r;
   vec3 L = -Ldir;
   float cosA = dot(Ldir, uLightDir);
-  float cone = smoothstep(uCosOuter, uCosInner, cosA);
+  float cone = beamProfile(cosA);
   vec3 col = albedo * uAmbient * (0.6 + 0.4 * N.y);
   if (cone > 0.0 && uLightCol.r > 0.0) {
     float sh = shadowAt(vWorld, Ng);
@@ -299,6 +309,16 @@ uniform float uHdr;
 uniform float uFrame;
 uniform float uScat;
 
+// Real flashlight profile (issue #8): sharp rim at the outer angle, bright hotspot, dim spill.
+float beamProfile(float cosA){
+  float a = acos(clamp(cosA, -1.0, 1.0));
+  float ao = acos(uCosOuter);
+  float ah = acos(uCosInner);
+  float rim = 1.0 - smoothstep(ao - 0.012, ao, a);
+  float hot = exp(-(a * a) / (ah * ah));
+  return rim * (0.16 + 0.84 * hot);
+}
+
 float hash13(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vn3(vec3 p){
   vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -318,23 +338,26 @@ void main(){
   rd /= dist;
   if (depth >= 0.99999) dist = 60.0;
   dist = min(dist, 44.0);
-  const int STEPS = 28;
-  float jit = ign(gl_FragCoord.xy + uFrame * 5.588238);
+  const int STEPS = 36;
+  // static dither (no per-frame change): a still beam, smoothed by the blur in FS_POST
+  float jit = 0.25 + 0.5 * ign(gl_FragCoord.xy);
   float dt = dist / float(STEPS);
   vec3 acc = vec3(0.0);
   float T = 1.0;
   for (int i = 0; i < STEPS; i++) {
     float t = (float(i) + jit) * dt;
     vec3 p = uCam + rd * t;
-    float dens = uFog * (0.55 + 0.9 * vn3(vec3(p.x * 0.09, p.y * 0.2, p.z * 0.09) + vec3(uTime * 0.02, 0.0, uTime * 0.015)));
+    float dens = uFog;  // uniform: no blotches inside the beam
     vec3 Ld = p - uLightPos;
     float r = length(Ld);
     vec3 Lw = Ld / r;
-    float cone = smoothstep(uCosOuter, uCosInner, dot(Lw, uLightDir));
+    float cone = beamProfile(dot(Lw, uLightDir));
     if (cone > 0.0) {
       vec4 lp = uLightVP * vec4(p, 1.0);
       vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
-      float sh = texture(uShadow, vec3(pc.xy, pc.z - 0.001));
+      float ts = 1.0 / 2048.0;
+      float sh = 0.25 * (texture(uShadow, vec3(pc.xy + vec2(ts, ts), pc.z - 0.001)) + texture(uShadow, vec3(pc.xy + vec2(-ts, ts), pc.z - 0.001))
+                       + texture(uShadow, vec3(pc.xy + vec2(ts, -ts), pc.z - 0.001)) + texture(uShadow, vec3(pc.xy - vec2(ts, ts), pc.z - 0.001)));
       float cosT = dot(Lw, -rd);
       float g = 0.45;
       float ph = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosT, 1.5));
@@ -400,7 +423,9 @@ void main(){
   float dist = length(w.xyz / w.w - uCam);
   if (d >= 0.99999) dist = 80.0;
   float T = exp(-uFog * dist);
-  vec3 vol = texture(uVol, uv).rgb * uInvHdr;
+  vec2 vt = 1.5 / vec2(textureSize(uVol, 0));
+  vec3 vol = (texture(uVol, uv).rgb * 0.4 + (texture(uVol, uv + vec2(vt.x, 0.0)).rgb + texture(uVol, uv - vec2(vt.x, 0.0)).rgb
+             + texture(uVol, uv + vec2(0.0, vt.y)).rgb + texture(uVol, uv - vec2(0.0, vt.y)).rgb) * 0.15) * uInvHdr;
   vec3 col = sc * T + vol;
 
   col *= uExposure;
@@ -415,11 +440,12 @@ void main(){
   float n1 = hash12(gp + fr * 17.13);
   float n2 = hash12(gp * 1.31 + fr * 5.7 + 3.1);
   float gn = n1 + n2 - 1.0;
-  float amt = 0.05 + 0.09 * (1.0 - smoothstep(0.0, 0.5, luma));
-  col += gn * amt * (0.6 + 0.4 * col);
-  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02;
+  // camera noise lives in the shadows only; lit areas stay clean (issue #8)
+  float dark = 1.0 - smoothstep(0.03, 0.22, luma);
+  col += gn * 0.11 * dark;
+  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02 * dark;
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
-  col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * (1.0 - luma);
+  col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 
   col *= 1.0 - smoothstep(0.25, 1.15, sqrt(r2) * 1.35) * 0.85;
 

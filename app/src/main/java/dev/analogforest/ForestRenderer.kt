@@ -38,6 +38,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var dustVao = 0
     private var emptyVao = 0
     private val dustCount = 700
+    private val drawDust = false   // sprites read as white specks in the beam (issue #8)
 
     // textures
     private var groundA = 0; private var groundN = 0
@@ -70,12 +71,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var frame = 0
 
     // look constants
-    private val outerDeg = 16f
-    private val innerDeg = 5f
+    private val outerDeg = 11f
+    private val innerDeg = 4.5f   // hotspot width (gaussian sigma), see beamProfile()
     private val cosOuter = cos(Math.toRadians(outerDeg.toDouble())).toFloat()
     private val cosInner = cos(Math.toRadians(innerDeg.toDouble())).toFloat()
     private val fogDensity = 0.03f
-    private val lightPower = 90f
+    private val lightPower = 110f
     private val shadowSize = 2048
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -394,7 +395,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pFoliage.f("uSway", 0.5f)
         bushMesh.drawInstanced(bushMain)
 
-        if (lit) {
+        if (lit && drawDust) {
             val li = game.lightLevel * lightPower
             pDust.use()
             pDust.mat("uVP", vp); pDust.mat("uLightVP", lvp)
@@ -434,7 +435,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pVol.f("uCosOuter", cosOuter); pVol.f("uCosInner", cosInner)
             pVol.f("uTime", game.time); pVol.f("uFog", fogDensity)
             pVol.f("uHdr", hdrScale); pVol.f("uFrame", (frame % 64).toFloat())
-            pVol.f("uScat", 0.8f)
+            pVol.f("uScat", 0.22f)   // faint shaft in the fog; surfaces dominate
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
         }
 

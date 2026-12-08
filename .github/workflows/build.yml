@@ -20,6 +20,11 @@ jobs:
       - name: Fetch Poly Haven CC0 textures
         continue-on-error: true
         run: python3 tools/fetch_textures.py 2>&1 | tee tex.log
+      - name: Validate GLSL shaders (glslangValidator)
+        run: |
+          sudo apt-get install -y -qq glslang-tools >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq glslang-tools)
+          set -o pipefail
+          python3 tools/check_shaders.py 2>&1 | tee shaders.log
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
@@ -53,7 +58,7 @@ jobs:
         if: always()
         run: |
           mkdir -p /tmp/diag
-          { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT|Exception|at dev\\.analogforest" build.log | head -80; echo "--- unit test failures ---"; cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -A25 "<failure" | head -120; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt
+          { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT|Exception|at dev\\.analogforest" build.log | head -80; echo "--- shaders ---"; grep -A6 FAIL shaders.log 2>/dev/null | head -60; echo "--- unit test failures ---"; cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -A25 "<failure" | head -120; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt
           cp -r app/src/main/assets/tex /tmp/diag/tex-list 2>/dev/null || true
           ls -la app/src/main/assets/tex > /tmp/diag/tex-files.txt 2>&1 || true
           rm -rf /tmp/diag/tex-list

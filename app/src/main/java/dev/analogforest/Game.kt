@@ -30,6 +30,7 @@ class Game {
     private var stepPhase = 0f
     private var eyeSmooth = 0f
     private val rnd = Random(9)
+    private val flicker = false   // no low-battery dips: the beam stays steady (issue #8)
 
     // camera output
     var ex = 0f; var ey = 0f; var ez = 0f
@@ -182,7 +183,7 @@ class Game {
             charge = max(0.03f, charge - dt / 600f)
             val low = 1f - smoothstep(0f, 0.28f, charge)
             target = 1f - 0.5f * low
-            if (low > 0.001f) {
+            if (flicker && low > 0.001f) {
                 if (dipLeft > 0f) {
                     dipLeft -= dt
                 } else {
