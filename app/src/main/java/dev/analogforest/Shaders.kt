@@ -261,15 +261,15 @@ void main(){
     uv.y += uGlitch * 0.004 * sin(uTime * 90.0);
   }
   vec2 dir = uv - 0.5;
-  float ca = 0.0007 + 0.0075 * r2 + uGlitch * 0.006;
+  float ca = 0.0004 + 0.0035 * r2 * r2 + uGlitch * 0.006;   // bodycam: CA only at the rim
   vec2 px = 1.15 / uRes;
   vec3 s0 = texture(uScene, uv).rgb;
   vec3 sb = texture(uScene, uv + vec2(px.x, 0.0)).rgb + texture(uScene, uv - vec2(px.x, 0.0)).rgb
           + texture(uScene, uv + vec2(0.0, px.y)).rgb + texture(uScene, uv - vec2(0.0, px.y)).rgb;
-  vec3 soft = s0 * 0.4 + sb * 0.15;
-  float sr = texture(uScene, uv + dir * ca).r;
+  vec3 soft = s0 * 1.32 - sb * 0.08;   // in-camera sharpening, like a cheap body camera
+  float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
-  vec3 sc = vec3(mix(soft.r, sr, 0.6), soft.g, mix(soft.b, sbl, 0.6)) * uInvHdr;
+  vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -310,11 +310,12 @@ void main(){
   float dark = 1.0 - smoothstep(0.03, 0.22, luma);
   col += gn * 0.11 * dark;
   col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02 * dark;
-  col += gn * 0.014;   // fine film grain over lit areas too, barely visible
+  col += gn * 0.018;   // fine digital sensor grain everywhere, barely visible
+  col += (hash12(gp * 0.73 + fr * 2.9) - 0.5) * vec3(0.006, -0.004, 0.008);   // faint chroma noise
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 
-  col *= 1.0 - smoothstep(0.25, 1.15, sqrt(r2) * 1.35) * 0.85;
+  col *= 1.0 - smoothstep(0.45, 1.25, sqrt(r2)) * 0.55;   // soft lens vignette, corners only
 
   if (uGlitch > 0.0) {
     col = mix(col, col.brg, 0.35 * uGlitch * gb);
