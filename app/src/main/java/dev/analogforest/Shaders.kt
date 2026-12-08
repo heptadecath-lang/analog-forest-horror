@@ -91,6 +91,12 @@ uniform float uKind;     // building material: 0 concrete, 1 plaster, 2 wood, 3 
 uniform vec2 uBldO;      // building origin in world XZ
 uniform vec2 uBldEx;     // building local x axis in world XZ
 uniform vec2 uBldEz;     // building local z axis in world XZ
+uniform float uMoon;     // moonlight strength coming through the openings
+
+// Openings of the house in its own frame (x, height, z): front door, 2 front windows, back window, collapse, west window, east door.
+const vec3 WIN[7] = vec3[7](vec3(0.0, 1.1, -3.5), vec3(-2.95, 1.5, -3.5), vec3(2.95, 1.5, -3.5), vec3(1.6, 1.5, 3.5),
+                            vec3(-3.25, 2.0, 3.5), vec3(-5.0, 1.5, 0.0), vec3(5.0, 1.1, 1.85));
+const float WINK[7] = float[7](0.6, 1.0, 0.25, 1.0, 1.6, 0.8, 0.5);
 
 const float PI = 3.14159265;
 
@@ -173,7 +179,7 @@ float shadowAt(vec3 wp, vec3 N){
   }
   if (bcnt < 0.5) return 1.0;
   float zb = bsum / bcnt;
-  float pen = max(zr - zb, 0.0) * 0.045 / zb;
+  float pen = max(zr - zb, 0.0) * 0.06 / zb;
   float rad = clamp(pen / (uShadowK * zr), 1.5, 8.0);
   float s = 0.0;
   for (int i = 0; i < 16; i++) {
@@ -334,7 +340,21 @@ void main(){
   vec3 L = -Ldir;
   float cosA = dot(Ldir, uLightDir);
   float cone = beamProfile(cosA);
-  vec3 col = albedo * uAmbient * (0.6 + 0.4 * N.y);
+  vec3 col = albedo * uAmbient * (0.6 + 0.4 * N.y) * vec3(0.55, 0.72, 1.0);
+#if defined(MODE_BUILDING)
+  {
+    // cold moonlight falling through the broken windows: soft blue patches, no black void away from the beam
+    vec3 p3 = vec3(bl.x, hgt, bl.y);
+    vec3 n3 = vec3(dot(N.xz, uBldEx), N.y, dot(N.xz, uBldEz));
+    float moon = 0.0;
+    for (int i = 0; i < 7; i++) {
+      vec3 v = WIN[i] - p3;
+      float d2 = max(dot(v, v), 0.04);
+      moon += max(dot(n3, v * inversesqrt(d2)), 0.0) * WINK[i] / (1.0 + d2 * 0.35);
+    }
+    col += albedo * moon * uMoon * vec3(0.55, 0.72, 1.0);
+  }
+#endif
   if (cone > 0.0 && uLightCol.r > 0.0) {
     float sh = shadowAt(vWorld, Ng);
 #if defined(MODE_FOLIAGE)
@@ -397,10 +417,10 @@ void main(){
   vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
   float sh = texture(uShadow, vec3(pc.xy, pc.z - 0.002));
   float tw = 0.5 + 0.5 * sin(uTime * (1.5 + aSeed.w * 3.0) + aSeed.y * 80.0);
-  vI = cone * sh * (0.35 + 0.65 * tw) / (r * r + 1.0) * 0.5;
+  vI = cone * sh * (0.35 + 0.65 * tw) / (r * r + 1.0) * 0.3;
   vec4 cp = uVP * vec4(p, 1.0);
   gl_Position = cp;
-  gl_PointSize = clamp(uPx / max(cp.w, 0.1), 1.5, 7.0);
+  gl_PointSize = clamp(uPx / max(cp.w, 0.1), 2.0, 5.0);
   if (r > 30.0 || cone <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 }
 """
@@ -412,6 +432,7 @@ uniform float uHdr;
 out vec4 o;
 void main(){
   float f = smoothstep(0.5, 0.0, length(gl_PointCoord - 0.5));
+  f *= f;
   o = vec4(uLightCol * vI * f * uHdr, 1.0);
 }
 """

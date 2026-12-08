@@ -39,7 +39,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var rawSampler = 0   // plain (non-compare) view of the shadow map for the blocker search
     private var emptyVao = 0
     private val dustCount = 700
-    private val drawDust = false   // sprites read as white specks in the beam (issue #8)
+    private val drawDust = true    // soft faint motes lit by the beam, additive, shadowed by the geometry
 
     // textures
     private var groundA = 0; private var groundN = 0
@@ -308,10 +308,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         p.f3("uCam", game.ex, game.ey, game.ez)
         p.f3("uLightPos", game.lx, game.ly, game.lz)
         p.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-        p.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
+        p.f3("uLightCol", 1.0f * li, 0.80f * li, 0.55f * li)
         p.f("uCosOuter", cosOuter)
         p.f("uCosInner", cosInner)
-        p.f("uAmbient", 0.0003f)
+        p.f("uAmbient", 0.0008f)
+        p.f("uMoon", 0.006f)
         p.f("uHdr", hdrScale)
         p.f("uTime", game.time)
         p.f("uShadowK", 2f * tan(Math.toRadians(outerDeg * 1.0 + 2.0)).toFloat() / shadowSize)
@@ -431,7 +432,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pDust.f3("uCam", game.ex, game.ey, game.ez)
             pDust.f3("uLightPos", game.lx, game.ly, game.lz)
             pDust.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-            pDust.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
+            pDust.f3("uLightCol", 1.0f * li, 0.80f * li, 0.55f * li)
             pDust.f("uCosOuter", cosOuter); pDust.f("uCosInner", cosInner)
             pDust.f("uTime", game.time); pDust.f("uHdr", hdrScale)
             pDust.f("uPx", scene.h * 0.012f)
@@ -460,7 +461,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pVol.f3("uCam", game.ex, game.ey, game.ez)
             pVol.f3("uLightPos", game.lx, game.ly, game.lz)
             pVol.f3("uLightDir", game.ldx, game.ldy, game.ldz)
-            pVol.f3("uLightCol", 1.0f * li, 0.88f * li, 0.68f * li)
+            pVol.f3("uLightCol", 1.0f * li, 0.80f * li, 0.55f * li)
             pVol.f("uCosOuter", cosOuter); pVol.f("uCosInner", cosInner)
             pVol.f("uTime", game.time); pVol.f("uFog", fogDensity)
             pVol.f("uHdr", hdrScale); pVol.f("uFrame", (frame % 64).toFloat())
