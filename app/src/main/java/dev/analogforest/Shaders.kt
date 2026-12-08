@@ -80,6 +80,8 @@ uniform float uCosInner;
 uniform float uAmbient;
 uniform float uHdr;
 uniform vec2 uTexScale;
+uniform float uMold;
+uniform float uFloorY;
 
 const float PI = 3.14159265;
 
@@ -156,6 +158,24 @@ void main(){
   albedo = a.rgb;
   rough = a.a;
   N = perturb(Ng, vWorld, g1, tn);
+#elif defined(MODE_BUILDING)
+  // uAlbA/uNorA: material, uAlbB/uNorB: mold. UVs are in metres.
+  vec2 uv = vUv * uTexScale.x;
+  vec4 a = texture(uAlbA, uv);
+  vec3 tn = texture(uNorA, uv).xyz * 2.0 - 1.0;
+  float hgt = vWorld.y - uFloorY;
+  float mn = vnoise(vWorld.xz * 0.9 + vec2(vWorld.y * 0.7, 3.1)) * 0.7 + vnoise(vWorld.xz * 3.7 - vWorld.y * 2.1) * 0.3;
+  float m = uMold * smoothstep(0.42, 0.68, mn + (1.0 - smoothstep(0.0, 1.6, hgt)) * 0.35 - smoothstep(2.0, 3.5, hgt) * 0.25);
+  if (m > 0.001) {
+    vec2 muv = vUv * uTexScale.y;
+    vec4 b = texture(uAlbB, muv);
+    vec3 tb = texture(uNorB, muv).xyz * 2.0 - 1.0;
+    a = mix(a, b, m);
+    tn = mix(tn, tb, m);
+  }
+  albedo = a.rgb;
+  rough = a.a;
+  N = perturb(Ng, vWorld, uv, tn);
 #elif defined(MODE_BARK)
   vec4 a = texture(uAlbA, vUv);
   vec3 tn = texture(uNorA, vUv).xyz * 2.0 - 1.0;

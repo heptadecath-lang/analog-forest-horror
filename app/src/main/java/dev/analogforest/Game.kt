@@ -61,7 +61,7 @@ class Game {
     private val cal = Calendar.getInstance()
 
     init {
-        eyeSmooth = world.heightAt(px, pz) + 1.65f
+        eyeSmooth = world.groundAt(px, pz) + 1.65f
     }
 
     fun clockSeconds(): Int = floor(time).toInt()
@@ -123,7 +123,7 @@ class Game {
         val moveAmt = (speed / 2.1f).coerceIn(0f, 1f)
 
         // camera feel
-        val ground = world.heightAt(px, pz) + 1.65f
+        val ground = world.groundAt(px, pz) + 1.65f
         eyeSmooth += (ground - eyeSmooth) * min(1f, dt * 10f)
         val breathFreq = 1.3f + moveAmt * 0.9f
         val breath = sin(time * breathFreq) * (0.004f + 0.003f * moveAmt)
@@ -167,6 +167,8 @@ class Game {
                 }
             }
         }
+        val (bx, bz) = world.building.collide(px, pz, 0.3f)
+        px = bx; pz = bz
     }
 
     private fun updateLight(dt: Float, rx: Float, rz: Float) {

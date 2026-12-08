@@ -18,6 +18,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pTerrain: Prog
     private lateinit var pBark: Prog
     private lateinit var pFoliage: Prog
+    private lateinit var pBuild: Prog
     private lateinit var pDepth: Prog
     private lateinit var pDepthI: Prog
     private lateinit var pDust: Prog
@@ -29,6 +30,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private val trunkMesh = arrayOfNulls<GpuMesh>(3)
     private val leafMesh = arrayOfNulls<GpuMesh>(3)
     private lateinit var bushMesh: GpuMesh
+    private val buildMesh = arrayOfNulls<GpuMesh>(Building.MATS)
     private val treeMain = arrayOfNulls<InstBuf>(3)
     private val treeShadow = arrayOfNulls<InstBuf>(3)
     private lateinit var bushMain: InstBuf
@@ -42,6 +44,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var pathA = 0; private var pathN = 0
     private var barkA = 0; private var barkN = 0
     private var leafTex = 0
+    // building materials (albedo+rough, normal) indexed by Building.MAT_*, plus mold
+    private val buildA = IntArray(Building.MATS); private val buildN = IntArray(Building.MATS)
+    private var moldA = 0; private var moldN = 0
+    private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f)
+    private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f)
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -78,13 +85,14 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pTerrain = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_TERRAIN 1")
         pBark = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define INSTANCED 1\n#define MODE_BARK 1")
         pFoliage = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define INSTANCED 1\n#define MODE_FOLIAGE 1")
+        pBuild = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_BUILDING 1")
         pDepth = Prog(Shaders.VS_SCENE, Shaders.FS_DEPTH, "")
         pDepthI = Prog(Shaders.VS_SCENE, Shaders.FS_DEPTH, "#define INSTANCED 1")
         pDust = Prog(Shaders.VS_DUST, Shaders.FS_DUST)
         pVol = Prog(Shaders.VS_FULL, Shaders.FS_VOL)
         pPost = Prog(Shaders.VS_FULL, Shaders.FS_POST)
 
-        for (p in listOf(pTerrain, pBark, pFoliage)) {
+        for (p in listOf(pTerrain, pBark, pFoliage, pBuild)) {
             p.use()
             p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uShadow", 4)
         }
@@ -105,11 +113,18 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         bushMesh = GpuMesh(Meshes.bush())
         bushMain = InstBuf(w.bushes.size)
         bushShadow = InstBuf(w.bushes.size)
+        for (m in 0 until Building.MATS) {
+            val md = w.building.meshes[m]
+            buildMesh[m] = if (md.isEmpty()) null else GpuMesh(md)
+        }
 
         val g = Textures.pbr(ctx, "ground", 0); groundA = g.first; groundN = g.second
         val pth = Textures.pbr(ctx, "path", 1); pathA = pth.first; pathN = pth.second
         val b = Textures.pbr(ctx, "bark", 2); barkA = b.first; barkN = b.second
         leafTex = Textures.leaf()
+        val names = arrayOf("concrete", "plaster", "wood", "metal")
+        for (m in 0 until Building.MATS) { val t = Textures.pbr(ctx, names[m], 3 + m); buildA[m] = t.first; buildN[m] = t.second }
+        val mo = Textures.pbr(ctx, "mold", 7); moldA = mo.first; moldN = mo.second
 
         // dust
         val r = Random(3)
@@ -321,6 +336,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pDepth.use()
             pDepth.mat("uVP", lvp); pDepth.f("uTime", game.time); pDepth.f("uSway", 0f); pDepth.i("uUseAlpha", 0)
             terrain.draw()
+            for (m in buildMesh) m?.draw()
             pDepthI.use()
             pDepthI.mat("uVP", lvp); pDepthI.f("uTime", game.time)
             tex(0, leafTex)
@@ -360,6 +376,22 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pBark.f("uSway", 0.25f)
         tex(0, barkA); tex(1, barkN)
         for (v in 0 until 3) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
+
+        // abandoned building (issue #3)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        pBuild.use()
+        pBuild.mat("uVP", vp)
+        lightUniforms(pBuild)
+        pBuild.f("uSway", 0f)
+        pBuild.f("uFloorY", game.world.building.floorY)
+        tex(2, moldA); tex(3, moldN)
+        for (m in 0 until Building.MATS) {
+            val mesh = buildMesh[m] ?: continue
+            pBuild.f("uMold", moldAmount[m])
+            pBuild.f2("uTexScale", matScale[m], 0.45f)
+            tex(0, buildA[m]); tex(1, buildN[m])
+            mesh.draw()
+        }
 
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         pFoliage.use()
