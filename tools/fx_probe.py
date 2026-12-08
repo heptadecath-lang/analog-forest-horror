@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Collects CC0 candidates from OpenGameArt and renders contact sheets so they can be reviewed (CI only)."""
-import io, os, re, sys, urllib.request, urllib.parse
+import html, io, os, re, sys, urllib.request, urllib.parse
 from PIL import Image
 UA = {"User-Agent": "Mozilla/5.0 analog-forest-horror"}
 OGA = "https://opengameart.org"
@@ -35,7 +35,7 @@ for n in nodes:
         h = get(OGA + n)
     except Exception as e:
         man.append(f"{n} FAIL {e}"); continue
-    txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", h))
+    txt = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", h)).replace("\xa0", " "))
     lm = re.search(r"License\(s\):\s*(.{0,60})", txt)
     lic = lm.group(1).strip() if lm else "?"
     title = re.sub(r"\s+", " ", (re.search(r"<title>(.*?)</title>", h, re.S) or [0, "?"])[1]).strip()
