@@ -14,7 +14,9 @@ class Building(x0: Float, side: Float, offset: Float) {
         const val MAT_PLASTER = 1
         const val MAT_WOOD = 2
         const val MAT_METAL = 3
-        const val MATS = 4
+        const val MAT_FLOOR = 4     // worn, dusty interior floor (separate from the foundation concrete)
+        const val MAT_GLASS = 5     // broken window glass: shards on the floor and left in the frames
+        const val MATS = 6
         const val HL = 5f      // half length
         const val HD = 3.5f    // half depth
         const val WALL_H = 2.8f
@@ -56,6 +58,9 @@ class Building(x0: Float, side: Float, offset: Float) {
         floorY = hmax + 0.15f
         build()
     }
+
+    /** Building frame axes in world XZ: (exX, exZ, ezX, ezZ). The shaders use them to place footprints and dust. */
+    fun localAxes() = floatArrayOf(exX, exZ, ezX, ezZ)
 
     fun toWorldXZ(lx: Float, lz: Float) = Pair(ox + exX * lx + ezX * lz, oz + exZ * lx + ezZ * lz)
 
@@ -161,7 +166,8 @@ class Building(x0: Float, side: Float, offset: Float) {
         val rnd = Random(4242)
         val t = THICK
         // ---- concrete: slab, front step, debris ----
-        abox(MAT_CONCRETE, -HL - 0.25f, -1.4f, -HD - 0.25f, HL + 0.25f, 0f, HD + 0.25f)
+        abox(MAT_CONCRETE, -HL - 0.25f, -1.4f, -HD - 0.25f, HL + 0.25f, -0.02f, HD + 0.25f)
+        abox(MAT_FLOOR, -HL - 0.25f, -0.02f, -HD - 0.25f, HL + 0.25f, 0f, HD + 0.25f)
         abox(MAT_CONCRETE, -0.8f, -0.75f, -HD - 0.9f, 0.8f, -0.16f, -HD - 0.25f)
         for (i in 0 until 7) {
             val sz = 0.12f + rnd.nextFloat() * 0.25f
@@ -251,6 +257,153 @@ class Building(x0: Float, side: Float, offset: Float) {
         val (c0x, c0z) = toWorldXZ(4.1f, -HD + 0.52f)
         val (c1x, c1z) = toWorldXZ(4.75f, -HD + 0.52f)
         segs.add(Seg(c0x, c0z, c1x, c1z, 0.3f))
+        details()
+    }
+
+    /** Round pipe from c0 to c1 (building frame): two boxes crossed at 45 degrees give an octagonal section. */
+    private fun pipe(c0: V3, c1: V3, r: Float) {
+        val d = c1 - c0
+        val len = sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
+        val dn = d * (1f / len)
+        val ref = if (abs(dn.y) > 0.9f) X else Y
+        val p1 = dn.cross(ref).norm()
+        val p2 = dn.cross(p1).norm()
+        val q1 = (p1 + p2).norm()
+        val q2 = (p1 - p2).norm()
+        val mid = (c0 + c1) * 0.5f
+        box(MAT_METAL, mid, dn, p1, p2, len / 2f, r, r)
+        box(MAT_METAL, mid, dn, q1, q2, len / 2f, r, r)
+    }
+
+    /** Wooden window or door frame in a wall opening. `at` is the wall coordinate, s0..s1 the opening span. */
+    private fun frame(alongX: Boolean, at: Float, s0: Float, s1: Float, yb: Float, yt: Float, sill: Boolean) {
+        val f = 0.05f; val d = 0.09f
+        if (alongX) {
+            abox(MAT_WOOD, s0, yb, at - d, s0 + f, yt, at + d)
+            abox(MAT_WOOD, s1 - f, yb, at - d, s1, yt, at + d)
+            if (sill) abox(MAT_WOOD, s0, yb, at - d - 0.04f, s1, yb + f, at + d + 0.04f)
+            abox(MAT_WOOD, s0, yt - f, at - d, s1, yt, at + d)
+        } else {
+            abox(MAT_WOOD, at - d, yb, s0, at + d, yt, s0 + f)
+            abox(MAT_WOOD, at - d, yb, s1 - f, at + d, yt, s1)
+            if (sill) abox(MAT_WOOD, at - d - 0.04f, yb, s0, at + d + 0.04f, yb + f, s1)
+            abox(MAT_WOOD, at - d, yt - f, s0, at + d, yt, s1)
+        }
+    }
+
+    /** A glass fragment still stuck in a window frame, standing on the sill and tilted a little. */
+    private fun spike(alongX: Boolean, at: Float, s: Float, yb: Float, w: Float, h: Float, tilt: Float) {
+        val cy = yb + 0.05f + h / 2f
+        if (alongX) box(MAT_GLASS, V3(s, cy, at), V3(cos(tilt), sin(tilt), 0f), V3(-sin(tilt), cos(tilt), 0f), Z, w / 2f, h / 2f, 0.003f)
+        else box(MAT_GLASS, V3(at, cy, s), V3(0f, sin(tilt), cos(tilt)), V3(0f, cos(tilt), -sin(tilt)), X, w / 2f, h / 2f, 0.003f)
+    }
+
+    /** Pipes, frames, door, furniture, glass and litter. Uses its own Random so the base geometry stays identical. */
+    private fun details() {
+        val rr = Random(9001)
+        val t = THICK
+        val bz = HD - t / 2f      // inner face of the back wall
+        val wx = -HL + t / 2f     // inner face of the west wall
+
+        // ---- rusty pipes: a run under the ceiling on the back wall with a drop, and a riser on the west wall ----
+        pipe(V3(-1.2f, 2.3f, bz - 0.07f), V3(4.9f, 2.3f, bz - 0.07f), 0.045f)
+        pipe(V3(4.4f, 0f, bz - 0.07f), V3(4.4f, 2.3f, bz - 0.07f), 0.04f)
+        pipe(V3(wx + 0.07f, 0f, -1.0f), V3(wx + 0.07f, 2.4f, -1.0f), 0.05f)
+        pipe(V3(wx + 0.07f, 2.4f, -1.0f), V3(wx + 0.07f, 2.4f, 2.6f), 0.04f)
+        var cx = -0.9f
+        while (cx < 4.8f) {
+            box(MAT_METAL, V3(cx, 2.3f, bz - 0.07f), X, Y, Z, 0.025f, 0.075f, 0.075f)
+            cx += 1.3f
+        }
+        box(MAT_METAL, V3(4.4f, 2.3f, bz - 0.07f), X, Y, Z, 0.07f, 0.07f, 0.07f)   // elbow
+        for (k in 0 until 3) box(MAT_METAL, V3(wx + 0.07f, 0.4f + k * 0.9f, -1.0f), X, Y, Z, 0.075f, 0.025f, 0.075f)
+
+        // ---- frames of the openings with fragments of glass still in them ----
+        frame(true, -HD, -3.6f, -2.3f, 0.9f, 2.05f, true)
+        frame(true, HD, 1.0f, 2.2f, 0.9f, 2.05f, true)
+        frame(false, -HL, -0.6f, 0.6f, 0.9f, 2.05f, true)
+        frame(false, HL, 1.4f, 2.3f, 0f, 2.1f, false)
+        frame(false, 1.0f, 0.9f, 1.8f, 0f, 2.1f, false)
+        spike(true, -HD, -3.45f, 0.9f, 0.16f, 0.42f, 0.05f)
+        spike(true, -HD, -2.95f, 0.9f, 0.22f, 0.30f, -0.08f)
+        spike(true, -HD, -2.45f, 0.9f, 0.12f, 0.50f, 0.12f)
+        spike(true, HD, 1.15f, 0.9f, 0.20f, 0.36f, -0.06f)
+        spike(true, HD, 2.05f, 0.9f, 0.14f, 0.26f, 0.10f)
+        spike(false, -HL, -0.45f, 0.9f, 0.18f, 0.40f, 0.07f)
+        spike(false, -HL, 0.40f, 0.9f, 0.10f, 0.22f, -0.11f)
+
+        // ---- door hanging on one hinge in the partition, swung into the left room ----
+        val phi = 0.9f
+        val hx = 1.0f; val hz = 0.9f
+        box(MAT_WOOD, V3(hx - 0.43f * sin(phi), 1.06f, hz + 0.43f * cos(phi)), V3(-sin(phi), 0f, cos(phi)), Y, V3(cos(phi), 0f, sin(phi)), 0.43f, 1.0f, 0.02f)
+        box(MAT_METAL, V3(hx - 0.02f, 0.45f, hz + 0.02f), X, Y, Z, 0.02f, 0.05f, 0.02f)   // hinges
+        box(MAT_METAL, V3(hx - 0.02f, 1.65f, hz + 0.02f), X, Y, Z, 0.02f, 0.05f, 0.02f)
+
+        // ---- chair on its side, shelf unit against the back wall of the right room ----
+        abox(MAT_WOOD, 3.88f, 0f, -0.5f, 3.92f, 0.4f, -0.1f)                 // seat, standing on edge
+        abox(MAT_WOOD, 3.92f, 0.03f, -0.5f, 4.38f, 0.06f, -0.47f)           // legs
+        abox(MAT_WOOD, 3.92f, 0.03f, -0.13f, 4.38f, 0.06f, -0.10f)
+        abox(MAT_WOOD, 3.92f, 0.34f, -0.5f, 4.38f, 0.37f, -0.47f)
+        abox(MAT_WOOD, 3.92f, 0.34f, -0.13f, 4.38f, 0.37f, -0.10f)
+        abox(MAT_WOOD, 3.40f, 0.04f, -0.52f, 3.88f, 0.36f, -0.48f)           // backrest
+        abox(MAT_WOOD, 3.0f, 0f, 2.85f, 3.04f, 1.3f, 3.2f)                   // shelf: sides, back, boards
+        abox(MAT_WOOD, 4.56f, 0f, 2.85f, 4.6f, 1.3f, 3.2f)
+        abox(MAT_WOOD, 3.0f, 0f, 3.2f, 4.6f, 1.3f, 3.23f)
+        for (k in 0 until 4) {
+            if (k == 2) {   // one board has dropped and lies at an angle
+                box(MAT_WOOD, V3(3.8f, 0.5f, 3.0f), X, V3(0f, sin(0.5f), cos(0.5f)), V3(0f, cos(0.5f), -sin(0.5f)), 0.76f, 0.17f, 0.015f)
+            } else abox(MAT_WOOD, 3.04f, 0.02f + k * 0.42f, 2.85f, 4.56f, 0.05f + k * 0.42f, 3.2f)
+        }
+        val (s0x, s0z) = toWorldXZ(3.0f, 3.02f)
+        val (s1x, s1z) = toWorldXZ(4.6f, 3.02f)
+        segs.add(Seg(s0x, s0z, s1x, s1z, 0.18f))
+
+        // ---- broken boards lying across the floor ----
+        for (k in 0 until 4) {
+            val a = rr.nextFloat() * 3.1f
+            val bx = -3.8f + rr.nextFloat() * 4.2f
+            val bzz = -2.2f + rr.nextFloat() * 4.0f
+            box(MAT_WOOD, V3(bx, 0.03f + k * 0.012f, bzz), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)), 0.45f + rr.nextFloat() * 0.4f, 0.015f, 0.055f)
+        }
+
+        // ---- glass: shards under the windows, inside and out, bottles and cans ----
+        fun shardsAt(x0: Float, x1: Float, z0: Float, z1: Float, n: Int) {
+            for (i in 0 until n) {
+                val a = rr.nextFloat() * 6.2832f
+                val gx = x0 + rr.nextFloat() * (x1 - x0)
+                val gz = z0 + rr.nextFloat() * (z1 - z0)
+                box(MAT_GLASS, V3(gx, 0.004f + rr.nextFloat() * 0.003f, gz), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)),
+                    0.01f + rr.nextFloat() * 0.045f, 0.003f, 0.01f + rr.nextFloat() * 0.035f)
+            }
+        }
+        shardsAt(-3.7f, -2.2f, -HD + 0.08f, -HD + 1.3f, 34)
+        shardsAt(-3.6f, -2.3f, -HD - 0.2f, -HD - 0.04f, 8)
+        shardsAt(1.0f, 2.2f, HD - 1.3f, HD - 0.1f, 30)
+        shardsAt(-HL + 0.1f, -HL + 1.0f, -0.7f, 0.7f, 20)
+        for (k in 0 until 3) {
+            val a = rr.nextFloat() * 6.2832f
+            box(MAT_GLASS, V3(-2.0f + rr.nextFloat() * 4.0f, 0.036f, -1.5f + rr.nextFloat() * 3.0f), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)), 0.09f, 0.034f, 0.034f)
+        }
+        for (k in 0 until 4) {
+            val a = rr.nextFloat() * 6.2832f
+            box(MAT_METAL, V3(-4.5f + rr.nextFloat() * 8.5f, 0.032f, -2.6f + rr.nextFloat() * 5.2f), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)), 0.06f, 0.03f, 0.03f)
+        }
+
+        // ---- flakes of plaster and rubble along the wall bases, more concrete around the collapse ----
+        for (i in 0 until 46) {
+            val a = rr.nextFloat() * 3.1f
+            val onBack = rr.nextBoolean()
+            val fx = -HL + 0.4f + rr.nextFloat() * (2f * HL - 0.8f)
+            val fz = if (onBack) bz - 0.05f - rr.nextFloat() * 0.5f else -HD + t / 2f + 0.05f + rr.nextFloat() * 0.5f
+            val sz = 0.03f + rr.nextFloat() * 0.07f
+            box(MAT_PLASTER, V3(fx, sz * 0.25f, fz), V3(cos(a), 0f, sin(a)), Y, V3(-sin(a), 0f, cos(a)), sz, sz * 0.25f, sz * 0.8f)
+        }
+        for (i in 0 until 9) {
+            val sz = 0.06f + rr.nextFloat() * 0.18f
+            val a = rr.nextFloat() * 3f
+            box(MAT_CONCRETE, V3(-4.2f + rr.nextFloat() * 1.9f, sz * 0.5f, HD - 0.9f + rr.nextFloat() * 1.0f), V3(cos(a), 0f, sin(a)), Y,
+                V3(-sin(a), 0f, cos(a)), sz, sz * 0.5f, sz * 0.7f)
+        }
     }
 
     /** Pushes a circle of radius r at (x, z) out of all wall segments. Returns corrected position. */

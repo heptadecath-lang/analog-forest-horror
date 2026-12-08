@@ -61,6 +61,11 @@ object Textures {
         }
     } catch (_: Exception) { null }
 
+    /** True when the Poly Haven files for `name` were downloaded into assets/tex. */
+    fun exists(ctx: Context, name: String): Boolean = try {
+        ctx.assets.list("tex")?.contains("${name}_diff.jpg") == true
+    } catch (_: Exception) { false }
+
     /** Returns (albedo+roughness-in-alpha, normal) GL texture ids. Uses Poly Haven CC0 files if present in assets/tex. */
     fun pbr(ctx: Context, name: String, kind: Int): Pair<Int, Int> {
         val diff = readImage(ctx, "tex/${name}_diff.jpg")

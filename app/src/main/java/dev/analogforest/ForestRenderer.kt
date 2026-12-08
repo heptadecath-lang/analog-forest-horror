@@ -45,13 +45,14 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var groundA = 0; private var groundN = 0
     private var pathA = 0; private var pathN = 0
     private var barkA = 0; private var barkN = 0
+    private var grassA = 0; private var grassN = 0; private var hasGrass = false
     private var leafTex = 0
     // building materials (albedo+rough, normal) indexed by Building.MAT_*, plus mold
     private val buildA = IntArray(Building.MATS); private val buildN = IntArray(Building.MATS)
     private var moldA = 0; private var moldN = 0
     private var plaster2A = 0; private var plaster2N = 0
-    private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f)
-    private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f)
+    private val moldAmount = floatArrayOf(0.75f, 1.0f, 0.55f, 0.0f, 0.45f, 0.0f)
+    private val matScale = floatArrayOf(0.5f, 0.5f, 0.6f, 0.7f, 0.45f, 1.0f)
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -125,8 +126,13 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val pth = Textures.pbr(ctx, "path", 1); pathA = pth.first; pathN = pth.second
         val b = Textures.pbr(ctx, "bark", 2); barkA = b.first; barkN = b.second
         leafTex = Textures.leaf()
-        val names = arrayOf("concrete", "plaster", "wood", "metal")
-        for (m in 0 until Building.MATS) { val t = Textures.pbr(ctx, names[m], 3 + m); buildA[m] = t.first; buildN[m] = t.second }
+        if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
+        val names = arrayOf("concrete", "plaster", "wood", "metal", "floor", "glass")
+        val fallbackKind = intArrayOf(3, 4, 5, 6, 3, 6)   // procedural stand-ins when a Poly Haven set is missing
+        for (m in 0 until Building.MATS) {
+            if (m == Building.MAT_GLASS) { buildA[m] = buildA[Building.MAT_METAL]; buildN[m] = buildN[Building.MAT_METAL]; continue }
+            val t = Textures.pbr(ctx, names[m], fallbackKind[m]); buildA[m] = t.first; buildN[m] = t.second
+        }
         val mo = Textures.pbr(ctx, "mold", 7); moldA = mo.first; moldN = mo.second
         val p2 = Textures.pbr(ctx, "plaster2", 4); plaster2A = p2.first; plaster2N = p2.second
 
@@ -372,6 +378,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pTerrain.f("uSway", 0f)
         pTerrain.f2("uTexScale", 0.5f, 0.45f)
         tex(0, groundA); tex(1, groundN); tex(2, pathA); tex(3, pathN)
+        pTerrain.f("uSecond", if (hasGrass) 1f else 0f)
+        if (hasGrass) { tex(5, grassA); tex(6, grassN) }
         terrain.draw()
 
         pBark.use()
@@ -388,9 +396,15 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         lightUniforms(pBuild)
         pBuild.f("uSway", 0f)
         pBuild.f("uFloorY", game.world.building.floorY)
+        val bld = game.world.building
+        val bax = bld.localAxes()
+        pBuild.f2("uBldO", bld.ox, bld.oz)
+        pBuild.f2("uBldEx", bax[0], bax[1])
+        pBuild.f2("uBldEz", bax[2], bax[3])
         tex(2, moldA); tex(3, moldN)
         for (m in 0 until Building.MATS) {
             val mesh = buildMesh[m] ?: continue
+            pBuild.f("uKind", m.toFloat())
             pBuild.f("uMold", moldAmount[m])
             pBuild.f2("uTexScale", matScale[m], 0.45f)
             tex(0, buildA[m]); tex(1, buildN[m])
