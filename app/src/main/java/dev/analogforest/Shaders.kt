@@ -155,7 +155,7 @@ void main(){
   // snow cover: thick on flat ground, thinner and trampled on the trail
   float snowM = clamp(N.y, 0.0, 1.0) * (0.72 + 0.28 * vnoise(wxz * 0.35 + 7.0));
   snowM *= 1.0 - pm * 0.25;
-  albedo = mix(albedo, vec3(0.80, 0.83, 0.88), snowM * 0.9);
+  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), snowM * 0.75);
   rough = mix(rough, 0.95, snowM);
 #elif defined(MODE_BARK)
   vec4 a = texture(uAlbA, vUv);
@@ -165,7 +165,7 @@ void main(){
   N = perturb(Ng, vWorld, vUv, tn);
   // snow caught on the trunk
   float bs = clamp(N.y, 0.0, 1.0) * 0.35;
-  albedo = mix(albedo, vec3(0.80, 0.83, 0.88), bs);
+  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), bs);
 #elif defined(MODE_TRENCH)
   // uAlbA/uNorA: earth for the parapets and bunker roof, bark for logs and planks. UVs are in metres.
   vec2 uv = vUv * uTexScale.x;
@@ -180,7 +180,7 @@ void main(){
     rough = max(rough, 0.8);
   }
   float ts = clamp(N.y, 0.0, 1.0) * (0.7 + 0.3 * vnoise(vWorld.xz * 0.5));
-  albedo = mix(albedo, vec3(0.80, 0.83, 0.88), ts * 0.85);
+  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), ts * 0.65);
   rough = mix(rough, 0.95, ts);
 #else
   vec4 lf = texture(uAlbA, vUv);
@@ -191,12 +191,12 @@ void main(){
   N = Ng;
   // snow settled on the top of the foliage
   float fs = clamp(N.y, 0.0, 1.0) * (0.55 + 0.45 * vnoise(vWorld.xz * 0.8 + vWorld.y));
-  albedo = mix(albedo, vec3(0.80, 0.83, 0.88), fs * 0.85);
+  albedo = mix(albedo, vec3(0.62, 0.65, 0.70), fs * 0.65);
   rough = 0.95;
 #endif
   vec3 V = normalize(uCam - vWorld);
   // Overcast day: no sun, only cold diffused grey sky light, stronger from above.
-  vec3 skyCol = vec3(0.62, 0.66, 0.72);
+  vec3 skyCol = vec3(0.50, 0.54, 0.60);
   vec3 col = albedo * uAmbient * skyCol;
   col += albedo * uSky * max(N.y, 0.0) * skyCol;
   // faint sky mirrored in puddles and metal, strongest at grazing angles
@@ -292,7 +292,7 @@ void main(){
   }
   float T = exp(-uFog * dist);
   vec3 col = sc * T;
-  if (d >= 0.99999) col = vec3(0.52, 0.55, 0.60) * (0.8 + 0.2 * uv.y);   // overcast grey sky
+  if (d >= 0.99999) col = vec3(0.30, 0.33, 0.38) * (0.65 + 0.35 * uv.y);   // overcast grey sky, darker so ground/trees read against it
 
   col *= uExposure;
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);

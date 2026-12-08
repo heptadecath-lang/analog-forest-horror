@@ -56,7 +56,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var frame = 0
 
     // look constants
-    private val fogDensity = 0.022f
+    private val fogDensity = 0.008f
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Textures.init()
@@ -211,9 +211,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private fun lightUniforms(p: Prog) {
         p.f3("uCam", game.ex, game.ey, game.ez)
         // overcast winter day: no sun, cold diffused grey sky light
-        p.f("uAmbient", 0.55f)
-        p.f("uSky", 0.35f)
-        p.f("uWet", 0.5f)
+        p.f("uAmbient", 0.38f)
+        p.f("uSky", 0.22f)
+        p.f("uWet", 0.0f)
         p.f("uHdr", hdrScale)
         p.f("uTime", game.time)
     }
@@ -308,7 +308,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uTime", game.time)
         pPost.f("uFog", fogDensity * game.fogK)
         pPost.f("uInvHdr", 1f / hdrScale)
-        pPost.f("uExposure", 1.2f)
+        pPost.f("uExposure", 0.95f)
         pPost.f("uGlitch", game.glitch)
         pPost.f("uGlitchSeed", game.glitchSeed)
         pPost.f("uShake", game.shakeAmount.coerceIn(-1f, 1f))
