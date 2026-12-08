@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
 """Downloads CC0 PBR textures (1k JPG) from Poly Haven into app/src/main/assets/tex/.
-Missing files are fine: the game falls back to procedural textures for any set that fails."""
+
+Roles used by the abandoned-building level: concrete, plaster, wood, metal, mold.
+For each role the script tries preferred asset ids first, then searches the Poly Haven
+listing (id, tags, categories) by keyword, most downloaded first. A role that cannot be
+downloaded is skipped; the game then uses a procedural fallback texture for it."""
 import json, os, sys, urllib.request
 
 API = "https://api.polyhaven.com"
 OUT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "assets", "tex")
-UA = {"User-Agent": "analog-forest-horror/0.1 (github.com/heptadecath-lang/analog-forest-horror)"}
+UA = {"User-Agent": "analog-forest-horror/0.2 (github.com/heptadecath-lang/analog-forest-horror)"}
 
-# role -> (preferred ids, keywords for fallback search)
+# role -> (preferred ids, keywords, excluded words)
 ROLES = {
-    "ground": (["forest_leaves_02", "forest_leaves_01", "leaves_forest_ground", "forest_ground_04"], ["forest", "leaves", "leaf"]),
-    "path":   (["brown_mud_leaves_01", "dirt_path", "forest_ground_04", "mud_forest"], ["mud", "dirt", "trail", "soil"]),
-    "bark":   (["bark_brown_02", "bark_willow", "bark_brown_01"], ["bark"]),
+    "concrete": (["concrete_floor_worn_001", "concrete_floor_02", "dirty_concrete", "concrete_wall_008", "concrete_wall_003",
+                  "concrete_floor_painted", "rough_concrete"],
+                 ["concrete", "cement"], ["tile", "brick", "paving"]),
+    "plaster":  (["peeling_painted_plaster", "painted_plaster_wall", "plaster_grey_04", "beige_wall_001", "beige_wall_002",
+                  "wall_plaster"],
+                 ["plaster", "stucco", "peeling", "painted wall", "beige_wall"], ["brick", "tile", "stone", "wood"]),
+    "wood":     (["wood_floor_deck", "wood_planks_dirt", "old_planks_02", "wood_plank_wall", "dark_wood", "planks_brown_10",
+                  "wood_planks_grey", "wood_table_001"],
+                 ["plank", "wood"], ["tile", "bark", "cork", "wood_floor_tiles"]),
+    "metal":    (["rusty_metal_02", "rusty_metal", "rust_coarse_01", "corrugated_iron", "metal_plate", "green_metal_rust"],
+                 ["rust", "corrugated", "metal"], ["tile", "gold", "copper"]),
+    "mold":     (["mossy_brick", "moss_wood", "mud_forest", "forest_leaves_02", "brown_mud_leaves_01"],
+                 ["mold", "mould", "moss", "algae", "lichen", "grime"], ["rock_wall", "tile"]),
 }
 MAPS = {"Diffuse": "diff", "nor_gl": "nor", "Rough": "rough"}
 
@@ -19,6 +33,19 @@ MAPS = {"Diffuse": "diff", "nor_gl": "nor", "Rough": "rough"}
 def get(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
         return r.read()
+
+
+def candidates(listing, pref, kws, excl):
+    out = [i for i in pref if i in listing]
+    def text(i):
+        meta = listing[i] if isinstance(listing[i], dict) else {}
+        return " ".join([i] + [str(t) for t in meta.get("tags", [])] + [str(c) for c in meta.get("categories", [])]).lower()
+    def pop(i):
+        meta = listing[i] if isinstance(listing[i], dict) else {}
+        return -int(meta.get("download_count", 0) or 0)
+    found = [i for i in listing if i not in out and any(k in text(i) for k in kws) and not any(e in i.lower() for e in excl)]
+    out += sorted(found, key=pop)
+    return out
 
 
 def main():
@@ -30,8 +57,9 @@ def main():
         return 0
     credits = ["# Texture credits (all CC0, https://polyhaven.com)\n"]
     used = set()
-    for role, (pref, kws) in ROLES.items():
-        cands = [i for i in pref if i in listing] + sorted(i for i in listing if any(k in i for k in kws))
+    for role, (pref, kws, excl) in ROLES.items():
+        cands = candidates(listing, pref, kws, excl)
+        print(f"{role}: {len(cands)} candidates: {cands[:8]}")
         for aid in cands:
             if aid in used:
                 continue
@@ -53,7 +81,7 @@ def main():
             except Exception:
                 authors = "Poly Haven"
             credits.append(f"- {role}: `{aid}` by {authors} (https://polyhaven.com/a/{aid})\n")
-            print(f"{role}: {aid}")
+            print(f"{role}: USING {aid}")
             used.add(aid)
             break
         else:

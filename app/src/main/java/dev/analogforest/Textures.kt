@@ -115,7 +115,7 @@ object ProcTex {
         return s / tot
     }
 
-    /** kind: 0 forest floor, 1 dirt trail, 2 bark */
+    /** kind: 0 forest floor, 1 dirt trail, 2 bark (legacy), 3 concrete, 4 plaster, 5 wood, 6 rusty metal, 7 mold */
     fun generate(kind: Int): Pair<Img, Img> {
         val s = S
         val alb = ByteArray(s * s * 4)
@@ -153,6 +153,61 @@ object ProcTex {
                     r += 0.06f * peb; g += 0.06f * peb; b += 0.06f * peb
                     rough = 0.9f
                     h = 0.5f * fine + 0.5f * peb
+                }
+                3 -> {
+                    val big = tfbm(u, v, 5, 5, 4, 11)
+                    val fine = tfbm(u, v, 64, 64, 3, 12)
+                    val crack = abs(tfbm(u, v, 7, 7, 3, 13) - 0.5f) * 2f
+                    val k = 0.45f + 0.7f * big + 0.25f * fine
+                    val cd = 1f - 0.75f * smoothstep(0.1f, 0.0f, crack)
+                    r = 0.24f * k * cd; g = 0.235f * k * cd; b = 0.225f * k * cd
+                    rough = 0.82f + 0.15f * fine
+                    h = 0.6f * fine + 0.4f * big - 0.5f * (1f - cd)
+                }
+                4 -> {
+                    val big = tfbm(u, v, 4, 4, 4, 21)
+                    val fine = tfbm(u, v, 56, 56, 3, 22)
+                    val peel = smoothstep(0.56f, 0.62f, tfbm(u, v, 8, 8, 4, 23))
+                    val k = (0.7f + 0.5f * fine) * (0.8f + 0.4f * big)
+                    r = lerp(0.40f, 0.17f, peel) * k
+                    g = lerp(0.38f, 0.165f, peel) * k
+                    b = lerp(0.31f, 0.15f, peel) * k
+                    rough = 0.85f
+                    h = peel * 0.6f + fine * 0.3f
+                }
+                5 -> {
+                    val fv = v * 4f - floor(v * 4f)
+                    val ed = min(fv, 1f - fv)
+                    val gap = 1f - 0.85f * smoothstep(0.04f, 0.0f, ed)
+                    val plank = floor(v * 4f)
+                    val streak = tfbm(u, v, 3, 40, 4, 31)
+                    val grain = tfbm(u + plank * 0.37f, v, 2, 60, 3, 32)
+                    val k = (0.45f + 0.9f * grain + 0.5f * streak) * gap
+                    r = 0.16f * k; g = 0.10f * k; b = 0.06f * k
+                    rough = 0.78f
+                    h = grain * 0.5f + gap * 0.5f
+                }
+                6 -> {
+                    val rustN = tfbm(u, v, 6, 6, 5, 41)
+                    val fine = tfbm(u, v, 60, 60, 3, 42)
+                    val m = smoothstep(0.4f, 0.65f, rustN)
+                    val k = 0.6f + 0.8f * fine
+                    r = lerp(0.12f, 0.34f, m) * k
+                    g = lerp(0.12f, 0.14f, m) * k
+                    b = lerp(0.13f, 0.06f, m) * k
+                    rough = lerp(0.45f, 0.8f, m)
+                    h = m * 0.5f + fine * 0.5f
+                }
+                7 -> {
+                    val a2 = tfbm(u, v, 9, 9, 4, 51)
+                    val fine = tfbm(u, v, 80, 80, 3, 52)
+                    val m = smoothstep(0.35f, 0.7f, a2)
+                    val k = 0.5f + fine
+                    r = lerp(0.02f, 0.06f, m) * k
+                    g = lerp(0.03f, 0.10f, m) * k
+                    b = lerp(0.02f, 0.04f, m) * k
+                    rough = 0.9f
+                    h = fine
                 }
                 else -> {
                     val streak = tfbm(u, v, 10, 2, 5, 7)
