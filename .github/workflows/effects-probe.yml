@@ -9,9 +9,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: pip install pillow numpy
-      - run: python3 tools/fx_probe.py /tmp/out
+      - run: python3 tools/fetch_effects.py /tmp/out
       - name: Publish
         run: |
           git config user.name ci; git config user.email ci@users.noreply.github.com
           git checkout --orphan ci-probe; git rm -rf . >/dev/null 2>&1 || true
-          cp /tmp/out/* .; git add .; git commit -qm probe; git push -f origin ci-probe
+          cp -r /tmp/out/* .; git add .; git commit -qm probe; git push -f origin ci-probe
