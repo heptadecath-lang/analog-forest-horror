@@ -29,6 +29,7 @@ class Game {
     private var stepPhase = 0f
     private var eyeSmooth = 0f
     private val rnd = java.util.Random(9)
+    private val rig = BodycamRig()
 
     // camera output
     var ex = 0f; var ey = 0f; var ez = 0f
@@ -50,7 +51,8 @@ class Game {
     private val cal = Calendar.getInstance()
 
     init {
-        eyeSmooth = world.groundAt(px, pz) + 1.65f
+        eyeSmooth = world.groundAt(px, pz) + CHEST
+        rig.reset(yaw, pitch)
     }
 
     fun clockSeconds(): Int = floor(time).toInt()
@@ -83,7 +85,6 @@ class Game {
         }
         yaw += dy
         pitch = (pitch + dp).coerceIn(-1.2f, 1.2f)
-        shakeAmount += ((dy / dt.coerceAtLeast(0.001f)) * 0.02f - shakeAmount) * min(1f, dt * 8f)
 
         // move
         val mx = moveX
@@ -109,30 +110,31 @@ class Game {
             stepPhase += speed * dt / 0.72f
             if (floor(stepPhase).toInt() != prev) audio.step(speed / 2.1f)
         }
-        val moveAmt = (speed / 2.1f).coerceIn(0f, 1f)
 
-        // camera feel
-        val ground = world.groundAt(px, pz) + 1.65f
+        // camera feel: chest-mounted bodycam (issue #14)
+        val ground = world.groundAt(px, pz) + CHEST
         eyeSmooth += (ground - eyeSmooth) * min(1f, dt * 10f)
-        val breathFreq = 1.3f + moveAmt * 0.9f
-        val breath = sin(time * breathFreq) * (0.004f + 0.003f * moveAmt)
-        val bob = cos(stepPhase * 6.2832f) * 0.035f * moveAmt
-        val sway = sin(stepPhase * 3.1416f) * 0.02f * moveAmt
-        val shy = (Noise.value(time * 1.7f, 0f) - 0.5f) * 0.006f + (Noise.value(time * 9f, 5f) - 0.5f) * 0.0016f
-        val shp = (Noise.value(time * 1.5f, 3f) - 0.5f) * 0.006f + (Noise.value(time * 8f, 9f) - 0.5f) * 0.0016f + breath * 0.5f
-        val yy = yaw + shy + sway * 0.03f
-        val pp = pitch + shp + bob * 0.04f
+        rig.update(dt, time, yaw, pitch, speed, 2.1f, stepPhase)
+        val yy = rig.outYaw
+        val pp = rig.camPitch
         fx = cos(pp) * cos(yy)
         fy = sin(pp)
         fz = cos(pp) * sin(yy)
         val rx = -sin(yy)
         val rz = cos(yy)
-        ex = px + rx * sway
-        ey = eyeSmooth + bob + breath
-        ez = pz + rz * sway
-        roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f - (shakeAmount * 0.5f).coerceIn(-0.04f, 0.04f)   // lean into a turn
+        val hx = cos(yy); val hz = sin(yy)
+        ex = px + rx * rig.offRight + hx * rig.offFwd
+        ey = eyeSmooth + rig.offUp
+        ez = pz + rz * rig.offRight + hz * rig.offFwd
+        roll = rig.roll
+        shakeAmount += (rig.yawRate * 0.02f - shakeAmount) * min(1f, dt * 8f)
 
         updateGlitch(dt)
+    }
+
+    companion object {
+        /** Bodycam sits on the chest, below eye level. */
+        const val CHEST = 1.42f
     }
 
     private fun collide() {
