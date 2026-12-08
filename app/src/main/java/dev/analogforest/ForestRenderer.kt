@@ -233,6 +233,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         // ---- scene pass ----
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
         GLES20.glViewport(0, 0, scene.w, scene.h)
+        // Depth test was never enabled: the depth texture stayed at 1.0,
+        // so FS_POST treated every pixel as sky and painted the whole
+        // screen grey. Enable it before the scene pass.
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+        GLES20.glDepthMask(true)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         GLES20.glEnable(GLES20.GL_CULL_FACE)
