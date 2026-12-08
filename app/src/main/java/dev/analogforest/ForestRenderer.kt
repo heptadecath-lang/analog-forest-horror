@@ -59,6 +59,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var volFbo: Fbo? = null
     private var shadowFbo: Fbo? = null
     private var overlay: Overlay? = null
+    private lateinit var fx: FxRenderer
     private var hdr = true
     private var hdrScale = 1f
     private var sw = 0; private var sh = 0; private var vw = 0; private var vh = 0
@@ -158,6 +159,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES30.glSamplerParameteri(rawSampler, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES30.glSamplerParameteri(rawSampler, GLES30.GL_TEXTURE_COMPARE_MODE, GLES20.GL_NONE)
+        fx = FxRenderer(ctx).also { it.init() }
         lastNs = 0L
     }
 
@@ -304,6 +306,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private fun lightUniforms(p: Prog) {
         val li = game.lightLevel * lightPower
+        val gs = game.gunshot
+        val fl = gs.flash * FxRenderer.FLASH_POWER
+        p.f3("uFlashPos", gs.muzzle.x, gs.muzzle.y, gs.muzzle.z)
+        p.f3("uFlashCol", 1.0f * fl, 0.82f * fl, 0.55f * fl)
         p.mat("uLightVP", lvp)
         p.f3("uCam", game.ex, game.ey, game.ez)
         p.f3("uLightPos", game.lx, game.ly, game.lz)
@@ -426,6 +432,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pFoliage.f("uSway", 0.5f)
         bushMesh.drawInstanced(bushMain)
 
+        fx.draw(game, FxRenderer.Light(cosOuter, cosInner, game.lightLevel * lightPower, hdrScale, view, vp))
+
         if (lit && drawDust) {
             val li = game.lightLevel * lightPower
             pDust.use()
@@ -486,7 +494,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uExposure", 2.0f)
         pPost.f("uGlitch", game.glitch)
         pPost.f("uGlitchSeed", game.glitchSeed)
-        pPost.f("uShake", game.shakeAmount.coerceIn(-1f, 1f))
+        pPost.f("uShake", (game.shakeAmount + game.gunshot.shakePost).coerceIn(-1f, 1f))
+        pPost.f("uFlash", game.gunshot.flash)
+        pPost.f("uBlur", game.gunshot.defocus)
         pPost.f("uBlink", game.blink())
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
     }

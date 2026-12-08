@@ -93,6 +93,8 @@ uniform vec2 uBldEx;     // building local x axis in world XZ
 uniform vec2 uBldEz;     // building local z axis in world XZ
 uniform float uMoon;     // moonlight strength coming through the openings
 uniform float uWet;      // how wet everything is after the rain, 0..1
+uniform vec3 uFlashPos;  // muzzle flash of the gunshot scene (world)
+uniform vec3 uFlashCol;  // its radiance, zero when there is no flash
 
 // Openings of the house in its own frame (x, height, z): front door, 2 front windows, back window, collapse, west window, east door.
 const vec3 WIN[7] = vec3[7](vec3(0.0, 1.1, -3.5), vec3(-2.95, 1.5, -3.5), vec3(2.95, 1.5, -3.5), vec3(1.6, 1.5, 3.5),
@@ -417,6 +419,20 @@ void main(){
     vec3 rad = uLightCol * cone * sh / (r * r + 0.2);
     col += (diff + spec) * rad * NdL;
   }
+#if defined(MODE_BUILDING)
+  if (uFlashCol.r > 0.0) {
+    // the muzzle flash lights the room for a moment (no shadow map for it; the surface normal keeps it off the far side of walls)
+    vec3 Fd = uFlashPos - vWorld;
+    float fr = max(length(Fd), 1e-3);
+    vec3 FL = Fd / fr;
+    float FN = max(dot(N, FL), 0.0);
+    vec3 FH = normalize(FL + V);
+    float fal = max(rough * rough, 0.03);
+    vec3 fF0 = mix(vec3(f0), albedo, metal);
+    vec3 fspec = D_GGX(max(dot(N, FH), 0.0), fal) * V_Smith(max(dot(N, V), 1e-3), FN, fal) * (fF0 + (vec3(1.0) - fF0) * pow(1.0 - max(dot(V, FH), 0.0), 5.0));
+    col += (albedo / PI * (1.0 - metal) + fspec) * uFlashCol * FN / (fr * fr + 0.4);
+  }
+#endif
   // faint sky mirrored in puddles and metal, strongest at grazing angles
   float nvE = max(dot(N, V), 0.0);
   float frE = 0.02 + 0.98 * pow(1.0 - nvE, 5.0);
@@ -586,6 +602,8 @@ uniform float uGlitch;
 uniform float uGlitchSeed;
 uniform float uShake;
 uniform float uBlink;
+uniform float uFlash;   // gunshot flash, 0..1
+uniform float uBlur;    // gunshot / stun defocus, 0..1
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
@@ -634,13 +652,26 @@ void main(){
     }
     sc = dacc / 9.0;
   }
+  if (uBlur > 0.01) {
+    // concussion: the whole picture goes soft (disc blur), not only what is close
+    vec3 bacc = sc;
+    for (int i = 0; i < 12; i++) {
+      float fi = float(i);
+      float an = fi * 2.39996323;
+      float rr = sqrt((fi + 0.5) / 12.0);
+      vec2 off = vec2(cos(an) / uAspect, sin(an)) * rr * uBlur * 0.035;
+      bacc += texture(uScene, uv + off).rgb * uInvHdr;
+    }
+    sc = mix(sc, bacc / 13.0, clamp(uBlur * 1.4, 0.0, 1.0));
+  }
   float T = exp(-uFog * dist);
   vec2 vt = 1.5 / vec2(textureSize(uVol, 0));
   vec3 vol = (texture(uVol, uv).rgb * 0.4 + (texture(uVol, uv + vec2(vt.x, 0.0)).rgb + texture(uVol, uv - vec2(vt.x, 0.0)).rgb
              + texture(uVol, uv + vec2(0.0, vt.y)).rgb + texture(uVol, uv - vec2(0.0, vt.y)).rgb) * 0.15) * uInvHdr;
   vec3 col = sc * T + vol;
 
-  col *= uExposure;
+  col += vec3(1.0, 0.9, 0.7) * uFlash * 0.18;
+  col *= uExposure * (1.0 + uFlash * 0.5);
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, 0.78);
@@ -672,6 +703,223 @@ void main(){
   col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
 
   o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+    // ------------------------------------------------------------------------------------------------------------
+    // Gunshot effects (plaster chips, dust clouds, motes, muzzle flash, blood decals). One vertex / fragment pair,
+    // the mode is picked with #define: MODE_SHARD, MODE_CLOUD, MODE_MOTE, MODE_FLASH, MODE_DECAL.
+    // ------------------------------------------------------------------------------------------------------------
+
+    val VS_FX = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec2 aQ;      // quad corner, -0.5..0.5 (triangle strip)
+layout(location=1) in vec4 aA;      // pos.xyz, size
+layout(location=2) in vec4 aB;      // shard: quaternion | cloud, mote, flash: angle, alpha, cell, seed
+layout(location=3) in vec4 aC;      // shard: cell, seed
+uniform mat4 uVP;
+uniform vec3 uCam;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec3 uDC;                   // decal centre
+uniform vec3 uDR;                   // decal right axis (unit)
+uniform vec3 uDU;                   // decal up axis (unit)
+uniform vec3 uDN;                   // decal normal (unit, towards the room)
+uniform vec2 uDS;                   // decal size in metres
+out vec3 vWorld;
+out vec2 vUv;
+out vec3 vN;
+out vec3 vT;
+out vec3 vB;
+out vec4 vP;
+vec3 qrot(vec4 q, vec3 v){ return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+void main(){
+  vec2 q = aQ;
+  vUv = vec2(q.x + 0.5, 0.5 - q.y);   // the top row of the image is v = 0
+  vec3 p;
+#if defined(MODE_SHARD)
+  vec3 ex = qrot(aB, vec3(1.0, 0.0, 0.0));
+  vec3 ey = qrot(aB, vec3(0.0, 1.0, 0.0));
+  vec3 ez = qrot(aB, vec3(0.0, 0.0, 1.0));
+  p = aA.xyz + (ex * q.x + ey * q.y) * aA.w;
+  vN = ez; vT = ex; vB = ey;
+  vP = vec4(aC.x, aC.y, 0.0, 0.0);
+#elif defined(MODE_DECAL)
+  p = uDC + uDR * (q.x * uDS.x) + uDU * (q.y * uDS.y);
+  vN = uDN; vT = uDR; vB = uDU;
+  vP = vec4(0.0);
+#else
+  float c = cos(aB.x);
+  float s = sin(aB.x);
+  vec2 r = vec2(c * q.x - s * q.y, s * q.x + c * q.y);
+  p = aA.xyz + (uCamRight * r.x + uCamUp * r.y) * aA.w;
+  vP = aB;
+  vN = normalize(uCam - aA.xyz);
+  vT = uCamRight; vB = uCamUp;
+#endif
+  vWorld = p;
+  gl_Position = uVP * vec4(p, 1.0);
+}
+"""
+
+    val FS_FX = FS_HEAD + """
+in vec3 vWorld;
+in vec2 vUv;
+in vec3 vN;
+in vec3 vT;
+in vec3 vB;
+in vec4 vP;
+layout(location=0) out vec4 outColor;
+uniform sampler2D uTex;
+uniform sampler2D uNor;
+uniform vec3 uCam;
+uniform vec3 uLightPos;
+uniform vec3 uLightDir;
+uniform vec3 uLightCol;
+uniform float uCosOuter;
+uniform float uCosInner;
+uniform float uHdr;
+uniform float uMoon;
+uniform vec3 uFlashPos;
+uniform vec3 uFlashCol;
+uniform float uGrid;                // atlas cells per row (shards, clouds)
+uniform float uTime;
+uniform float uAge;                 // seconds since the shot
+uniform float uGrow;                // decals: 0..1 pop-in
+uniform float uRough;
+uniform float uSpec;
+uniform float uTint;                // decals: darkening / drying of the blood
+uniform vec2 uTexel;                // decals: texel size for the bump gradient
+uniform float uDrip;                // 1 = procedural run of blood (no texture)
+uniform float uDripLen;
+uniform float uDripW;
+uniform float uDripDelay;
+uniform float uDripSeed;
+const float PI = 3.14159265;
+
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float beamProfile(float cosA){
+  float a = acos(clamp(cosA, -1.0, 1.0));
+  float ao = acos(uCosOuter);
+  float ah = acos(uCosInner);
+  float rim = 1.0 - smoothstep(ao - 0.012, ao, a);
+  float hot = exp(-pow(a / ah, 2.4));
+  return rim * (0.12 + 0.88 * hot);
+}
+float D_GGX(float NdH, float a){ float a2 = a * a; float d = NdH * NdH * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-6); }
+
+// flashlight + muzzle flash + faint moonlight on a surface point
+vec3 shade(vec3 albedo, vec3 N, vec3 wp, float rough, float specK){
+  vec3 V = normalize(uCam - wp);
+  vec3 col = albedo * uMoon * 0.45 * (0.6 + 0.4 * N.y) * vec3(0.55, 0.72, 1.0);
+  float al = max(rough * rough, 0.03);
+  vec3 Ld = wp - uLightPos;
+  float r = length(Ld);
+  vec3 L = -Ld / r;
+  float cone = beamProfile(dot(Ld / r, uLightDir));
+  if (cone > 0.0 && uLightCol.r > 0.0) {
+    float NdL = max(dot(N, L), 0.0);
+    vec3 H = normalize(L + V);
+    float spec = D_GGX(max(dot(N, H), 0.0), al) * 0.25 / max(max(dot(N, V), 0.05) * NdL + 0.02, 0.05) * 0.04 * specK;
+    col += (albedo / PI + vec3(spec)) * uLightCol * cone * NdL / (r * r + 0.2);
+  }
+  vec3 Fd = uFlashPos - wp;
+  float fr = length(Fd);
+  vec3 FL = Fd / fr;
+  float FN = max(dot(N, FL), 0.0);
+  vec3 FH = normalize(FL + V);
+  float fspec = D_GGX(max(dot(N, FH), 0.0), al) * 0.25 / max(max(dot(N, V), 0.05) * FN + 0.02, 0.05) * 0.04 * specK;
+  col += (albedo / PI + vec3(fspec)) * uFlashCol * FN / (fr * fr + 0.4);
+  return col;
+}
+
+// light that dust hanging in the air scatters towards the camera (no surface normal)
+vec3 scatter(vec3 albedo, vec3 wp){
+  vec3 col = albedo * uMoon * 0.5 * vec3(0.55, 0.72, 1.0);
+  vec3 Ld = wp - uLightPos;
+  float r = length(Ld);
+  float cone = beamProfile(dot(Ld / r, uLightDir));
+  col += albedo * uLightCol * cone * 0.55 / (r * r + 0.8);
+  vec3 Fd = uFlashPos - wp;
+  float fr = length(Fd);
+  col += albedo * uFlashCol * 0.5 / (fr * fr + 0.8);
+  return col;
+}
+
+vec2 cellUv(float cell, float n, vec2 uv){
+  vec2 c = vec2(mod(cell, n), floor(cell / n));
+  return (c + uv * 0.94 + 0.03) / n;
+}
+
+void main(){
+#if defined(MODE_SHARD)
+  vec2 uv = cellUv(vP.x, uGrid, vUv);
+  vec4 t = texture(uTex, uv);
+  if (t.a < 0.4) discard;
+  vec3 tn = texture(uNor, uv).xyz * 2.0 - 1.0;
+  vec3 N = normalize(mat3(vT, vB, vN) * tn);
+  if (dot(vN, normalize(uCam - vWorld)) < 0.0) N = -N;
+  float v = 0.8 + 0.4 * hash21(vec2(vP.y * 91.7, vP.x));
+  vec3 col = shade(t.rgb * v, N, vWorld, 0.85, 0.0);
+  outColor = vec4(col * uHdr, 1.0);
+#elif defined(MODE_CLOUD)
+  vec4 t = texture(uTex, cellUv(vP.z, uGrid, vUv));
+  float near = smoothstep(0.25, 1.1, length(uCam - vWorld));
+  float a = t.a * vP.y * near;
+  if (a < 0.002) discard;
+  outColor = vec4(scatter(t.rgb, vWorld) * uHdr, a);
+#elif defined(MODE_MOTE)
+  float d = length(vUv - 0.5) * 2.0;
+  float f = exp(-d * d * 4.0) * step(d, 1.0);
+  float near = smoothstep(0.2, 0.9, length(uCam - vWorld));
+  float tw = 0.6 + 0.4 * sin(uTime * (2.0 + vP.w * 9.0) + vP.w * 80.0);
+  vec3 col = scatter(vec3(0.85, 0.8, 0.7), vWorld) * f * vP.y * tw * near * 0.8;
+  outColor = vec4(col * uHdr, 1.0);
+#elif defined(MODE_FLASH)
+  vec2 uv = vec2((vP.z + vUv.x * 0.96 + 0.02) / 4.0, vUv.y);
+  vec4 t = texture(uTex, uv);
+  float near = smoothstep(0.3, 1.0, length(uCam - vWorld));
+  vec3 col = t.rgb * t.a * vec3(1.0, 0.86, 0.6) * vP.y * 5.0 * near;
+  outColor = vec4(col * uHdr, 1.0);
+#else
+  // decals on the wall: bullet hole, blood, runs
+  float grow = clamp(uGrow, 0.0, 1.0);
+  vec3 alb;
+  float a;
+  vec3 N = normalize(vN);
+  float rough = uRough;
+  if (uDrip > 0.5) {
+    float yv = vUv.y * uDripLen;
+    float x = (vUv.x - 0.5) * uDripW + (vnoise(vec2(yv * 14.0, uDripSeed * 7.3)) - 0.5) * uDripW * 0.5;
+    float t = max(uAge - uDripDelay, 0.0);
+    float cur = uDripLen * (1.0 - exp(-t * 0.28));
+    float head = yv - cur;
+    float hw = uDripW * 0.5;
+    float line = smoothstep(hw, hw * 0.45, abs(x)) * (1.0 - smoothstep(0.0, 0.01, head)) * smoothstep(0.0, 0.02, yv);
+    float bulb = smoothstep(hw * 1.7, hw * 0.6, length(vec2(x, head + hw))) * step(0.001, cur);
+    a = clamp(line + bulb, 0.0, 1.0) * grow;
+    alb = vec3(0.20, 0.008, 0.006);
+    N = normalize(N + vT * (x / hw) * 0.25 * a);
+    rough = 0.12;
+  } else {
+    vec2 uv = vUv;
+    vec4 t = texture(uTex, uv);
+    float ax = texture(uTex, uv + vec2(uTexel.x * 2.0, 0.0)).a - texture(uTex, uv - vec2(uTexel.x * 2.0, 0.0)).a;
+    float ay = texture(uTex, uv + vec2(0.0, uTexel.y * 2.0)).a - texture(uTex, uv - vec2(0.0, uTexel.y * 2.0)).a;
+    N = normalize(N - vT * ax * 1.2 + vB * ay * 1.2);
+    alb = t.rgb * uTint;
+    a = t.a * grow;
+  }
+  if (a < 0.01) discard;
+  vec3 col = shade(alb, N, vWorld, rough, uSpec);
+  outColor = vec4(col * uHdr, a);
+#endif
 }
 """
 }

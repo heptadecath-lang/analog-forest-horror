@@ -5,7 +5,7 @@ import os, re, subprocess, sys, tempfile
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "app", "src", "main", "java", "dev", "analogforest")
 src = open(os.path.join(ROOT, "Shaders.kt"), encoding="utf-8").read()
-ren = open(os.path.join(ROOT, "ForestRenderer.kt"), encoding="utf-8").read()
+ren = "\n".join(open(os.path.join(ROOT, f), encoding="utf-8").read() for f in sorted(os.listdir(ROOT)) if f.endswith(".kt") and f != "Shaders.kt")
 
 consts = {}
 for m in re.finditer(r'(?:private\s+)?const\s+val\s+(\w+)\s*=\s*"((?:[^"\\]|\\.)*)"', src):
