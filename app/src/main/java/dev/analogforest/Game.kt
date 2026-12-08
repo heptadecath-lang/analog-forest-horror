@@ -104,9 +104,9 @@ class Game {
         speed += (target - speed) * min(1f, dt * 6f)
         if (mag > 0.02f && speed > 0.01f) {
             val fwx = cos(yaw)
-            val fwz = sin(yaw)
+            val fwz = -sin(yaw)
             val rx = -sin(yaw)
-            val rz = cos(yaw)
+            val rz = -cos(yaw)
             var vx = fwx * my + rx * mx
             var vz = fwz * my + rz * mx
             val l = hypot(vx, vz).coerceAtLeast(1e-4f)
@@ -135,9 +135,9 @@ class Game {
         val pp = pitch + shp + bob * 0.04f
         fx = cos(pp) * cos(yy)
         fy = sin(pp)
-        fz = cos(pp) * sin(yy)
+        fz = -cos(pp) * sin(yy)
         val rx = -sin(yy)
-        val rz = cos(yy)
+        val rz = -cos(yy)
         ex = px + rx * sway
         ey = eyeSmooth + bob + breath
         ez = pz + rz * sway
