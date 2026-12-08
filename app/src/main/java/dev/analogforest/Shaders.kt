@@ -237,11 +237,16 @@ uniform float uGlitch;
 uniform float uGlitchSeed;
 uniform float uShake;
 uniform float uBlink;
+uniform float uFisheye;
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
 void main(){
-  vec2 uv = vUv;
+  // bodycam fisheye: mild barrel, normalised so the corners stay on screen (issue #14)
+  vec2 fc = vUv - 0.5;
+  vec2 fa = vec2(fc.x * uAspect, fc.y);
+  float rmax2 = 0.25 * (uAspect * uAspect + 1.0);
+  vec2 uv = 0.5 + fc * (1.0 + uFisheye * dot(fa, fa)) / (1.0 + uFisheye * rmax2);
   vec2 pa = vec2((uv.x - 0.5) * uAspect, uv.y - 0.5);
   float r2 = dot(pa, pa);
   uv.x += uShake * (uv.y - 0.5) * 0.03;
