@@ -69,11 +69,11 @@ class World {
         val spawnX = -92f
         val spawnZ = pathZ(spawnX)
         var attempts = 0
-        while (trees.size < 1600 && attempts < 60000) {
+        while (trees.size < 2300 && attempts < 90000) {
             attempts++
             val x = (rnd.nextFloat() * 2f - 1f) * (HALF - 1.5f)
             val z = (rnd.nextFloat() * 2f - 1f) * (HALF - 1.5f)
-            if (pathDist(x, z) < 3.4f) continue
+            if (pathDist(x, z) < 2.6f) continue
             if (hypot(x - spawnX, z - spawnZ) < 5f) continue
             val dens = 0.25f + 0.75f * smoothstep(0.35f, 0.6f, Noise.fbm(x * 0.025f + 11f, z * 0.025f, 3))
             val edge = max(abs(x), abs(z)) > 86f
@@ -88,7 +88,7 @@ class World {
                 if (ax < 0 || bz < 0 || ax >= GC || bz >= GC) continue
                 for (i in treeCells[bz * GC + ax]) {
                     val t = trees[i]
-                    if (hypot(t.x - x, t.z - z) < 2.8f) { ok = false; break@loop }
+                    if (hypot(t.x - x, t.z - z) < 2.4f) { ok = false; break@loop }
                 }
             }
             if (!ok) continue
@@ -97,6 +97,32 @@ class World {
             val t = Tree(x, heightAt(x, z) - 0.1f, z, rnd.nextFloat() * 6.283f, 0.8f + rnd.nextFloat() * 0.7f, rnd.nextFloat(), variant)
             treeCells[cz * GC + cx].add(trees.size)
             trees.add(t)
+        }
+        // Rows of trees along both sides of the trail, so the beam always has trunks at several distances.
+        var gx = -96f
+        while (gx < 96f) {
+            for (side in intArrayOf(-1, 1)) {
+                val x = gx + (rnd.nextFloat() - 0.5f) * 3f
+                val z = pathZ(x) + side * (2.9f + rnd.nextFloat() * 3.6f)
+                if (abs(z) > HALF - 1.5f || pathDist(x, z) < 2.4f) continue
+                if (hypot(x - spawnX, z - spawnZ) < 5f) continue
+                val cx = cellOf(x); val cz = cellOf(z)
+                var ok = true
+                loop2@ for (a in -1..1) for (b in -1..1) {
+                    val ax = cx + a; val bz = cz + b
+                    if (ax < 0 || bz < 0 || ax >= GC || bz >= GC) continue
+                    for (i in treeCells[bz * GC + ax]) {
+                        val t = trees[i]
+                        if (hypot(t.x - x, t.z - z) < 2.2f) { ok = false; break@loop2 }
+                    }
+                }
+                if (!ok) continue
+                val r = rnd.nextFloat()
+                val variant = if (r < 0.15f) 2 else if (r < 0.58f) 0 else 1
+                treeCells[cz * GC + cx].add(trees.size)
+                trees.add(Tree(x, heightAt(x, z) - 0.1f, z, rnd.nextFloat() * 6.283f, 0.9f + rnd.nextFloat() * 0.6f, rnd.nextFloat(), variant))
+            }
+            gx += 4.5f
         }
         attempts = 0
         while (bushes.size < 1100 && attempts < 20000) {

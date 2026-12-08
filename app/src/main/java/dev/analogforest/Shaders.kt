@@ -318,7 +318,7 @@ void main(){
       float cosT = dot(Lw, -rd);
       float g = 0.45;
       float ph = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosT, 1.5));
-      acc += T * dens * uLightCol * (cone * sh / (r * r + 0.5)) * ph * dt * uScat;
+      acc += T * dens * uLightCol * (cone * sh / (r * r + 2.5)) * ph * dt * uScat;
     }
     T *= exp(-dens * dt);
   }
@@ -408,7 +408,7 @@ void main(){
     if (hash12(vec2(floor(uv.y * 240.0), floor(uTime * 30.0))) > 0.985) col += 0.15 * uGlitch;
   }
 
-  vec4 ov = texture(uOverlay, vUv + vec2(0.0006 * sin(uTime * 40.0), 0.0));
+  vec4 ov = texture(uOverlay, vec2(vUv.x + 0.0006 * sin(uTime * 40.0), 1.0 - vUv.y));
   float ba = (ov.r > ov.g * 2.5 + 0.05) ? uBlink : 1.0;
   col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
 

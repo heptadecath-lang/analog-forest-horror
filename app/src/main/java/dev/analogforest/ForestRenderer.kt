@@ -63,12 +63,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var frame = 0
 
     // look constants
-    private val outerDeg = 25f
-    private val innerDeg = 8f
+    private val outerDeg = 16f
+    private val innerDeg = 5f
     private val cosOuter = cos(Math.toRadians(outerDeg.toDouble())).toFloat()
     private val cosInner = cos(Math.toRadians(innerDeg.toDouble())).toFloat()
-    private val fogDensity = 0.04f
-    private val lightPower = 55f
+    private val fogDensity = 0.03f
+    private val lightPower = 90f
     private val shadowSize = 2048
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -411,7 +411,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pVol.f("uCosOuter", cosOuter); pVol.f("uCosInner", cosInner)
             pVol.f("uTime", game.time); pVol.f("uFog", fogDensity)
             pVol.f("uHdr", hdrScale); pVol.f("uFrame", (frame % 64).toFloat())
-            pVol.f("uScat", 6f)
+            pVol.f("uScat", 0.8f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
         }
 
@@ -428,7 +428,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uTime", game.time)
         pPost.f("uFog", fogDensity)
         pPost.f("uInvHdr", 1f / hdrScale)
-        pPost.f("uExposure", 1.7f)
+        pPost.f("uExposure", 2.0f)
         pPost.f("uGlitch", game.glitch)
         pPost.f("uGlitchSeed", game.glitchSeed)
         pPost.f("uShake", game.shakeAmount.coerceIn(-1f, 1f))
