@@ -15,10 +15,6 @@ class AudioEngine {
     private val events = ConcurrentLinkedQueue<FloatArray>() // [type, strength]
 
     fun step(strength: Float) { events.add(floatArrayOf(0f, strength.coerceIn(0.2f, 1f))) }
-    fun click() { events.add(floatArrayOf(1f, 1f)) }
-
-    /** The one-time gunshot in the house: loud shot with room echo, then ringing and muffled hearing for ~3 s. */
-    fun gunshot() { events.add(floatArrayOf(2f, 1f)) }
 
     fun start() {
         if (running) return
@@ -38,7 +34,7 @@ class AudioEngine {
         var lp = 0f
         var lp2 = 0f
         val clicks = IntArray(6) { (rnd.nextFloat() * 0.16f * sr).toInt() }
-        val total = when (kind) { 0 -> (0.4f * sr).toInt(); 1 -> (0.05f * sr).toInt(); else -> (1.4f * sr).toInt() }
+        val total = when (kind) { 0 -> (0.4f * sr).toInt(); else -> (1.4f * sr).toInt() }
         val srf = sr.toFloat()
         val done get() = n >= total
 
@@ -54,9 +50,6 @@ class AudioEngine {
                         val d = n - c
                         if (d in 0..80) out += (rnd.nextFloat() * 2f - 1f) * exp(-d / 12f) * 0.55f
                     }
-                }
-                1 -> {
-                    out = nz * exp(-t * 500f) * 0.5f + sin(6.2832f * 2200f * t) * exp(-t * 300f) * 0.3f
                 }
                 else -> {
                     // distant crack: sharp transients + resonant wood body, strongly low-passed
@@ -92,11 +85,6 @@ class AudioEngine {
 
         val rnd = Random(2024)
         val voices = ArrayList<Voice>()
-        // gunshot: pre-rendered once (a few ms), played from the event until its end; hearing loss follows its clock
-        val shot = GunshotSynth.render(sr)
-        var shotIdx = -1
-        var dfL1 = 0f; var dfL2 = 0f; var dfR1 = 0f; var dfR2 = 0f
-        var ringP1 = 0f; var ringP2 = 0f
         val block = 512
         val buf = FloatArray(block * 2)
 
@@ -116,11 +104,7 @@ class AudioEngine {
         while (running) {
             while (true) {
                 val e = events.poll() ?: break
-                when (e[0].toInt()) {
-                    0 -> voices.add(Voice(0, 0.28f * (0.6f + 0.6f * e[1]), (rnd.nextFloat() - 0.5f) * 0.2f, rnd.nextLong(), sr))
-                    2 -> shotIdx = 0
-                    else -> voices.add(Voice(1, 0.5f, 0f, rnd.nextLong(), sr))
-                }
+                if (e[0].toInt() == 0) voices.add(Voice(0, 0.28f * (0.6f + 0.6f * e[1]), (rnd.nextFloat() - 0.5f) * 0.2f, rnd.nextLong(), sr))
             }
             for (s in 0 until block) {
                 tAbs += 1f / sr
@@ -180,33 +164,8 @@ class AudioEngine {
 
                 var xl = wl + vl + rv
                 var xr = wr + vr + rv
-                var sl = 0f
-                var sr2 = 0f
-                if (shotIdx >= 0) {
-                    val ts = shotIdx / sr.toFloat()
-                    // everything except the shot itself goes through a closing low-pass and loses level
-                    val m = GunshotSynth.muffle(ts)
-                    val a = 0.03f.pow(m)
-                    dfL1 += (xl - dfL1) * a; dfL2 += (dfL1 - dfL2) * a
-                    dfR1 += (xr - dfR1) * a; dfR2 += (dfR1 - dfR2) * a
-                    val g = 1f - 0.55f * m
-                    xl = dfL2 * g; xr = dfR2 * g
-                    // the shot (not muffled: it is what deafens), then ringing in the ears: two slightly detuned tones
-                    if (shotIdx < shot.size) { sl = shot.l[shotIdx] * 2.4f; sr2 = shot.r[shotIdx] * 2.4f }
-                    val rg = GunshotSynth.ring(ts)
-                    if (rg > 0f) {
-                        ringP1 += 6.2831853f * (5400f + 40f * sin(ts * 3.1f)) / sr
-                        ringP2 += 6.2831853f * (7150f + 25f * sin(ts * 2.3f)) / sr
-                        val tone = sin(ringP1) * 0.65f + sin(ringP2) * 0.45f
-                        sl += tone * rg
-                        sr2 += (sin(ringP1 + 0.9f) * 0.6f + sin(ringP2 + 2f) * 0.5f) * rg
-                    }
-                    shotIdx++
-                    if (ts > GunshotSynth.RING_END) {
-                        shotIdx = -1
-                        dfL1 = 0f; dfL2 = 0f; dfR1 = 0f; dfR2 = 0f
-                    }
-                }
+                val sl = 0f
+                val sr2 = 0f
                 val ol = tanh(xl + sl)
                 val or = tanh(xr + sr2)
                 buf[s * 2] = ol
