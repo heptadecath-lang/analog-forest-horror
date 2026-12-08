@@ -601,6 +601,21 @@ void main(){
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
   float dist = length(w.xyz / w.w - uCam);
   if (d >= 0.99999) dist = 80.0;
+  // depth of field: the flashlight spot (screen centre) is the focus, things much closer than it go soft
+  float dc = texture(uDepth, vec2(0.5)).r;
+  vec4 wc = uInvVP * vec4(0.0, 0.0, dc * 2.0 - 1.0, 1.0);
+  float focus = (dc >= 0.99999) ? 20.0 : clamp(length(wc.xyz / wc.w - uCam), 1.5, 25.0);
+  float nearK = clamp((focus * 0.6 - dist) / (focus * 0.6), 0.0, 1.0);
+  float coc = nearK * nearK;
+  if (coc > 0.02) {
+    vec3 dacc = sc;
+    for (int i = 0; i < 8; i++) {
+      float an = float(i) * 0.7853982;
+      vec2 off = vec2(cos(an) / uAspect, sin(an)) * coc * 0.012;
+      dacc += texture(uScene, uv + off).rgb * uInvHdr;
+    }
+    sc = dacc / 9.0;
+  }
   float T = exp(-uFog * dist);
   vec2 vt = 1.5 / vec2(textureSize(uVol, 0));
   vec3 vol = (texture(uVol, uv).rgb * 0.4 + (texture(uVol, uv + vec2(vt.x, 0.0)).rgb + texture(uVol, uv - vec2(vt.x, 0.0)).rgb
@@ -623,6 +638,7 @@ void main(){
   float dark = 1.0 - smoothstep(0.03, 0.22, luma);
   col += gn * 0.11 * dark;
   col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02 * dark;
+  col += gn * 0.014;   // fine film grain over lit areas too, barely visible
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 

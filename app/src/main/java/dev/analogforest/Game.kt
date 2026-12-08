@@ -148,7 +148,7 @@ class Game {
         ex = px + rx * sway
         ey = eyeSmooth + bob + breath + gs.jolt
         ez = pz + rz * sway
-        roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f + gs.shakeRoll
+        roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f + gs.shakeRoll - (shakeAmount * 0.5f).coerceIn(-0.04f, 0.04f)   // lean into a turn
 
         updateLight(dt, rx, rz)
         updateGlitch(dt)
