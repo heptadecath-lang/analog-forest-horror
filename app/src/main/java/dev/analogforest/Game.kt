@@ -8,6 +8,8 @@ import kotlin.math.*
 class Game {
     val world = World()
     val audio = AudioEngine()
+    /** One-time gunshot mini scene in the abandoned house (blood, plaster, dust, flash, deafness). */
+    val gunshot = GunshotScene(world.building)
 
     // --- input (written by UI thread) ---
     @Volatile var moveX = 0f
@@ -135,20 +137,23 @@ class Game {
         val sway = sin(stepPhase * 3.1416f) * 0.02f * moveAmt
         val shy = (Noise.value(time * 1.7f, 0f) - 0.5f) * 0.006f + (Noise.value(time * 9f, 5f) - 0.5f) * 0.0016f
         val shp = (Noise.value(time * 1.5f, 3f) - 0.5f) * 0.006f + (Noise.value(time * 8f, 9f) - 0.5f) * 0.0016f + breath * 0.5f
-        val yy = yaw + shy + sway * 0.03f
-        val pp = pitch + shp + bob * 0.04f
+        val gs = gunshot
+        val yy = yaw + shy + sway * 0.03f + gs.shakeYaw
+        val pp = pitch + shp + bob * 0.04f + gs.shakePitch
         fx = cos(pp) * cos(yy)
         fy = sin(pp)
         fz = cos(pp) * sin(yy)
         val rx = -sin(yy)
         val rz = cos(yy)
         ex = px + rx * sway
-        ey = eyeSmooth + bob + breath
+        ey = eyeSmooth + bob + breath + gs.jolt
         ez = pz + rz * sway
-        roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f
+        roll = sway * 0.3f + (Noise.value(time * 1.1f, 7f) - 0.5f) * 0.004f + gs.shakeRoll
 
         updateLight(dt, rx, rz)
         updateGlitch(dt)
+        // the trigger zone fires once per launch (see GunshotScene)
+        gs.update(dt, px, pz)
     }
 
     private fun collide() {

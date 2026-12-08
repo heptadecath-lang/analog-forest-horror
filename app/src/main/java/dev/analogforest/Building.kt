@@ -91,6 +91,12 @@ class Building(x0: Float, side: Float, offset: Float) {
         return abs(lx) < HL + 0.2f && abs(lz) < HD + 0.2f
     }
 
+    /** World position of a point in the building frame (ly is the height above the floor). */
+    fun worldPos(lx: Float, ly: Float, lz: Float) = w(lx, ly, lz)
+
+    /** World direction of a building-frame direction (unit length for unit input on x/z axes). */
+    fun worldDir(lx: Float, ly: Float, lz: Float) = dir(lx, ly, lz)
+
     private fun w(lx: Float, ly: Float, lz: Float) = V3(ox + exX * lx + ezX * lz, floorY + ly, oz + exZ * lx + ezZ * lz)
     private fun dir(lx: Float, ly: Float, lz: Float) = V3(exX * lx + ezX * lz, ly, exZ * lx + ezZ * lz).norm()
 
