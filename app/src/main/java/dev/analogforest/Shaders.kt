@@ -1,0 +1,418 @@
+package dev.analogforest
+
+object Shaders {
+    private const val FS_HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler2DShadow;\n"
+
+    /** Used for lit passes and, unchanged, for the shadow pass so wind sway matches. */
+    val VS_SCENE = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec2 aUv;
+#ifdef INSTANCED
+layout(location=3) in vec4 aInst;
+layout(location=4) in vec2 aInst2;
+#endif
+uniform mat4 uVP;
+uniform float uTime;
+uniform float uSway;
+out vec3 vWorld;
+out vec3 vNor;
+out vec2 vUv;
+out float vSeed;
+void main(){
+  vec3 p = aPos;
+  vec3 n = aNor;
+  float seed = 0.0;
+#ifdef INSTANCED
+  float sc = aInst2.x;
+  seed = aInst2.y;
+  p *= sc;
+  float hg = max(p.y, 0.0);
+  float ph = uTime * 0.7 + seed * 20.0 + aInst.x * 0.05;
+  p.x += sin(ph) * uSway * hg * 0.012 + sin(uTime * 2.3 + seed * 50.0 + p.y) * uSway * hg * 0.003;
+  p.z += cos(ph * 0.83) * uSway * hg * 0.010;
+  float c = cos(aInst.w);
+  float s = sin(aInst.w);
+  p = vec3(c * p.x + s * p.z, p.y, -s * p.x + c * p.z);
+  n = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);
+  p += aInst.xyz;
+#endif
+  vWorld = p;
+  vNor = n;
+  vUv = aUv;
+  vSeed = seed;
+  gl_Position = uVP * vec4(p, 1.0);
+}
+"""
+
+    val FS_DEPTH = FS_HEAD + """
+in vec2 vUv;
+uniform sampler2D uAlpha;
+uniform int uUseAlpha;
+out vec4 o;
+void main(){
+  if (uUseAlpha == 1 && texture(uAlpha, vUv).a < 0.5) discard;
+  o = vec4(0.0);
+}
+"""
+
+    val FS_LIT = FS_HEAD + """
+in vec3 vWorld;
+in vec3 vNor;
+in vec2 vUv;
+in float vSeed;
+layout(location=0) out vec4 outColor;
+
+uniform sampler2D uAlbA;
+uniform sampler2D uNorA;
+uniform sampler2D uAlbB;
+uniform sampler2D uNorB;
+uniform sampler2DShadow uShadow;
+uniform mat4 uLightVP;
+uniform vec3 uCam;
+uniform vec3 uLightPos;
+uniform vec3 uLightDir;
+uniform vec3 uLightCol;
+uniform float uCosOuter;
+uniform float uCosInner;
+uniform float uAmbient;
+uniform float uHdr;
+uniform vec2 uTexScale;
+
+const float PI = 3.14159265;
+
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+             mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float pathZ(float x){ return 18.0 * sin(x * 0.03) + 8.0 * sin(x * 0.07 + 1.3); }
+float pathD(vec2 p){
+  float s = 18.0 * 0.03 * cos(p.x * 0.03) + 8.0 * 0.07 * cos(p.x * 0.07 + 1.3);
+  return abs(p.y - pathZ(p.x)) / sqrt(1.0 + s * s);
+}
+
+vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 tn){
+  uv.y = -uv.y;
+  vec3 dp1 = dFdx(p);
+  vec3 dp2 = dFdy(p);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+  return normalize(mat3(T * invmax, B * invmax, N) * tn);
+}
+
+float D_GGX(float NdH, float a){ float a2 = a * a; float d = NdH * NdH * (a2 - 1.0) + 1.0; return a2 / (PI * d * d + 1e-6); }
+float V_Smith(float NdV, float NdL, float a){
+  float k = a * 0.5;
+  float gv = NdV * (1.0 - k) + k;
+  float gl = NdL * (1.0 - k) + k;
+  return 0.25 / (gv * gl + 1e-4);
+}
+
+float shadowAt(vec3 wp, vec3 N){
+  vec4 lp = uLightVP * vec4(wp + N * 0.035, 1.0);
+  vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
+  if (pc.z >= 1.0) return 1.0;
+  pc.z -= 0.0005;
+  float ts = 1.0 / 2048.0;
+  float s = 0.0;
+  for (int x = -1; x <= 1; x++) {
+    for (int y = -1; y <= 1; y++) {
+      s += texture(uShadow, vec3(pc.xy + vec2(float(x), float(y)) * ts * 1.4, pc.z));
+    }
+  }
+  return s / 9.0;
+}
+
+void main(){
+  vec3 Ng = normalize(vNor);
+  vec3 albedo;
+  float rough;
+  vec3 N;
+#if defined(MODE_TERRAIN)
+  vec2 wxz = vWorld.xz;
+  float d = pathD(wxz) + (vnoise(wxz * 0.6) - 0.5) * 1.4 + (vnoise(wxz * 2.5) - 0.5) * 0.5;
+  float pm = 1.0 - smoothstep(1.3, 2.7, d);
+  vec2 g1 = wxz * uTexScale.x;
+  vec2 g2 = wxz * uTexScale.x * 0.37 + vec2(0.37, 0.11);
+  float nm = smoothstep(0.35, 0.65, vnoise(wxz * 0.05));
+  vec4 a = mix(texture(uAlbA, g1), texture(uAlbA, g2), nm);
+  vec3 tn = mix(texture(uNorA, g1).xyz, texture(uNorA, g2).xyz, nm) * 2.0 - 1.0;
+  if (pm > 0.001) {
+    vec2 p1 = wxz * uTexScale.y;
+    vec4 b = texture(uAlbB, p1);
+    vec3 tb = texture(uNorB, p1).xyz * 2.0 - 1.0;
+    a = mix(a, b, pm);
+    tn = mix(tn, tb, pm);
+  }
+  albedo = a.rgb;
+  rough = a.a;
+  N = perturb(Ng, vWorld, g1, tn);
+#elif defined(MODE_BARK)
+  vec4 a = texture(uAlbA, vUv);
+  vec3 tn = texture(uNorA, vUv).xyz * 2.0 - 1.0;
+  albedo = a.rgb;
+  rough = a.a;
+  N = perturb(Ng, vWorld, vUv, tn);
+#else
+  vec4 lf = texture(uAlbA, vUv);
+  if (lf.a < 0.5) discard;
+  float v = 0.55 + 0.9 * hash21(vec2(vSeed * 91.7, floor(vWorld.y * 0.7)));
+  albedo = lf.rgb * v;
+  rough = 0.55;
+  N = Ng;
+#endif
+  vec3 V = normalize(uCam - vWorld);
+  vec3 Ld = vWorld - uLightPos;
+  float r = length(Ld);
+  vec3 Ldir = Ld / r;
+  vec3 L = -Ldir;
+  float cosA = dot(Ldir, uLightDir);
+  float cone = smoothstep(uCosOuter, uCosInner, cosA);
+  vec3 col = albedo * uAmbient * (0.6 + 0.4 * N.y);
+  if (cone > 0.0 && uLightCol.r > 0.0) {
+    float sh = shadowAt(vWorld, Ng);
+#if defined(MODE_FOLIAGE)
+    float NdL = clamp((dot(N, L) + 0.4) / 1.4, 0.0, 1.0);
+#else
+    float NdL = max(dot(N, L), 0.0);
+#endif
+    vec3 H = normalize(L + V);
+    float NdV = max(dot(N, V), 1e-3);
+    float NdH = max(dot(N, H), 0.0);
+    float VdH = max(dot(V, H), 0.0);
+    float al = max(rough * rough, 0.03);
+    vec3 F = vec3(0.04) + vec3(0.96) * pow(1.0 - VdH, 5.0);
+    vec3 spec = D_GGX(NdH, al) * V_Smith(NdV, NdL, al) * F;
+    vec3 diff = albedo / PI * (vec3(1.0) - F);
+    vec3 rad = uLightCol * cone * sh / (r * r + 0.2);
+    col += (diff + spec) * rad * NdL;
+  }
+  outColor = vec4(col * uHdr, 1.0);
+}
+"""
+
+    val VS_FULL = """
+#version 300 es
+out vec2 vUv;
+void main(){
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  vUv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"""
+
+    val VS_DUST = """
+#version 300 es
+precision highp float;
+precision highp sampler2DShadow;
+layout(location=0) in vec4 aSeed;
+uniform mat4 uVP;
+uniform mat4 uLightVP;
+uniform vec3 uCam;
+uniform vec3 uLightPos;
+uniform vec3 uLightDir;
+uniform float uCosOuter;
+uniform float uCosInner;
+uniform float uTime;
+uniform float uPx;
+uniform sampler2DShadow uShadow;
+out float vI;
+void main(){
+  vec3 p = (aSeed.xyz - 0.5) * 18.0;
+  p += vec3(0.4 * sin(uTime * 0.21 + aSeed.w * 37.0) + uTime * 0.05,
+            0.3 * sin(uTime * 0.17 + aSeed.x * 53.0) - uTime * 0.02,
+            0.4 * cos(uTime * 0.19 + aSeed.z * 41.0));
+  p += 18.0 * floor((uCam - p) / 18.0 + 0.5);
+  vec3 Ld = p - uLightPos;
+  float r = length(Ld);
+  float cosA = dot(Ld / r, uLightDir);
+  float cone = smoothstep(uCosOuter, uCosInner, cosA);
+  vec4 lp = uLightVP * vec4(p, 1.0);
+  vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
+  float sh = texture(uShadow, vec3(pc.xy, pc.z - 0.002));
+  float tw = 0.5 + 0.5 * sin(uTime * (1.5 + aSeed.w * 3.0) + aSeed.y * 80.0);
+  vI = cone * sh * (0.35 + 0.65 * tw) / (r * r + 1.0) * 0.5;
+  vec4 cp = uVP * vec4(p, 1.0);
+  gl_Position = cp;
+  gl_PointSize = clamp(uPx / max(cp.w, 0.1), 1.5, 7.0);
+  if (r > 30.0 || cone <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+"""
+
+    val FS_DUST = FS_HEAD + """
+in float vI;
+uniform vec3 uLightCol;
+uniform float uHdr;
+out vec4 o;
+void main(){
+  float f = smoothstep(0.5, 0.0, length(gl_PointCoord - 0.5));
+  o = vec4(uLightCol * vI * f * uHdr, 1.0);
+}
+"""
+
+    /** Raymarched in-scattering of the flashlight cone through fog, with shadowing. Rendered at 1/3 res. */
+    val FS_VOL = FS_HEAD + """
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uDepth;
+uniform sampler2DShadow uShadow;
+uniform mat4 uInvVP;
+uniform mat4 uLightVP;
+uniform vec3 uCam;
+uniform vec3 uLightPos;
+uniform vec3 uLightDir;
+uniform vec3 uLightCol;
+uniform float uCosOuter;
+uniform float uCosInner;
+uniform float uTime;
+uniform float uFog;
+uniform float uHdr;
+uniform float uFrame;
+uniform float uScat;
+
+float hash13(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+float vn3(vec3 p){
+  vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  float a = mix(mix(hash13(i), hash13(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash13(i + vec3(0.0, 1.0, 0.0)), hash13(i + vec3(1.0, 1.0, 0.0)), f.x), f.y);
+  float b = mix(mix(hash13(i + vec3(0.0, 0.0, 1.0)), hash13(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash13(i + vec3(0.0, 1.0, 1.0)), hash13(i + vec3(1.0, 1.0, 1.0)), f.x), f.y);
+  return mix(a, b, f.z);
+}
+float ign(vec2 p){ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+void main(){
+  if (uLightCol.r <= 0.0001) { o = vec4(0.0); return; }
+  float depth = texture(uDepth, vUv).r;
+  vec4 w = uInvVP * vec4(vUv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+  vec3 P = w.xyz / w.w;
+  vec3 rd = P - uCam;
+  float dist = length(rd);
+  rd /= dist;
+  if (depth >= 0.99999) dist = 60.0;
+  dist = min(dist, 44.0);
+  const int STEPS = 28;
+  float jit = ign(gl_FragCoord.xy + uFrame * 5.588238);
+  float dt = dist / float(STEPS);
+  vec3 acc = vec3(0.0);
+  float T = 1.0;
+  for (int i = 0; i < STEPS; i++) {
+    float t = (float(i) + jit) * dt;
+    vec3 p = uCam + rd * t;
+    float dens = uFog * (0.55 + 0.9 * vn3(vec3(p.x * 0.09, p.y * 0.2, p.z * 0.09) + vec3(uTime * 0.02, 0.0, uTime * 0.015)));
+    vec3 Ld = p - uLightPos;
+    float r = length(Ld);
+    vec3 Lw = Ld / r;
+    float cone = smoothstep(uCosOuter, uCosInner, dot(Lw, uLightDir));
+    if (cone > 0.0) {
+      vec4 lp = uLightVP * vec4(p, 1.0);
+      vec3 pc = lp.xyz / lp.w * 0.5 + 0.5;
+      float sh = texture(uShadow, vec3(pc.xy, pc.z - 0.001));
+      float cosT = dot(Lw, -rd);
+      float g = 0.45;
+      float ph = (1.0 - g * g) / (12.566 * pow(1.0 + g * g - 2.0 * g * cosT, 1.5));
+      acc += T * dens * uLightCol * (cone * sh / (r * r + 0.5)) * ph * dt * uScat;
+    }
+    T *= exp(-dens * dt);
+  }
+  o = vec4(acc * uHdr, 1.0);
+}
+"""
+
+    /** Camera model: soft lens, chromatic aberration, tonemap, grade, grain, vignette, glitch, OSD overlay. */
+    val FS_POST = FS_HEAD + """
+in vec2 vUv;
+out vec4 o;
+uniform sampler2D uScene;
+uniform sampler2D uDepth;
+uniform sampler2D uVol;
+uniform sampler2D uOverlay;
+uniform mat4 uInvVP;
+uniform vec3 uCam;
+uniform vec2 uRes;
+uniform float uAspect;
+uniform float uTime;
+uniform float uFog;
+uniform float uInvHdr;
+uniform float uExposure;
+uniform float uGlitch;
+uniform float uGlitchSeed;
+uniform float uShake;
+uniform float uBlink;
+
+float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+
+void main(){
+  vec2 uv = vUv;
+  vec2 pa = vec2((uv.x - 0.5) * uAspect, uv.y - 0.5);
+  float r2 = dot(pa, pa);
+  uv.x += uShake * (uv.y - 0.5) * 0.03;
+  float gb = 0.0;
+  if (uGlitch > 0.0) {
+    float band = floor(uv.y * 14.0 + uGlitchSeed * 7.0);
+    float bh = hash12(vec2(band, floor(uTime * 18.0)));
+    if (bh > 0.72) {
+      uv.x += (bh - 0.72) * 0.35 * uGlitch * (hash12(vec2(band, uGlitchSeed)) - 0.5) * 2.0;
+      gb = 1.0;
+    }
+    uv.y += uGlitch * 0.004 * sin(uTime * 90.0);
+  }
+  vec2 dir = uv - 0.5;
+  float ca = 0.0007 + 0.0075 * r2 + uGlitch * 0.006;
+  vec2 px = 1.15 / uRes;
+  vec3 s0 = texture(uScene, uv).rgb;
+  vec3 sb = texture(uScene, uv + vec2(px.x, 0.0)).rgb + texture(uScene, uv - vec2(px.x, 0.0)).rgb
+          + texture(uScene, uv + vec2(0.0, px.y)).rgb + texture(uScene, uv - vec2(0.0, px.y)).rgb;
+  vec3 soft = s0 * 0.4 + sb * 0.15;
+  float sr = texture(uScene, uv + dir * ca).r;
+  float sbl = texture(uScene, uv - dir * ca).b;
+  vec3 sc = vec3(mix(soft.r, sr, 0.6), soft.g, mix(soft.b, sbl, 0.6)) * uInvHdr;
+
+  float d = texture(uDepth, uv).r;
+  vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  float dist = length(w.xyz / w.w - uCam);
+  if (d >= 0.99999) dist = 80.0;
+  float T = exp(-uFog * dist);
+  vec3 vol = texture(uVol, uv).rgb * uInvHdr;
+  vec3 col = sc * T + vol;
+
+  col *= uExposure;
+  col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = mix(vec3(luma), col, 0.78);
+  col *= mix(vec3(0.92, 1.0, 1.08), vec3(1.06, 1.0, 0.92), smoothstep(0.0, 0.5, luma));
+  col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
+
+  float fr = floor(uTime * 24.0);
+  vec2 gp = floor(gl_FragCoord.xy * 0.7);
+  float n1 = hash12(gp + fr * 17.13);
+  float n2 = hash12(gp * 1.31 + fr * 5.7 + 3.1);
+  float gn = n1 + n2 - 1.0;
+  float amt = 0.05 + 0.09 * (1.0 - smoothstep(0.0, 0.5, luma));
+  col += gn * amt * (0.6 + 0.4 * col);
+  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02;
+  vec2 blk = floor(gl_FragCoord.xy / 16.0);
+  col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * (1.0 - luma);
+
+  col *= 1.0 - smoothstep(0.25, 1.15, sqrt(r2) * 1.35) * 0.85;
+
+  if (uGlitch > 0.0) {
+    col = mix(col, col.brg, 0.35 * uGlitch * gb);
+    if (hash12(vec2(floor(uv.y * 240.0), floor(uTime * 30.0))) > 0.985) col += 0.15 * uGlitch;
+  }
+
+  vec4 ov = texture(uOverlay, vUv + vec2(0.0006 * sin(uTime * 40.0), 0.0));
+  float ba = (ov.r > ov.g * 2.5 + 0.05) ? uBlink : 1.0;
+  col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
+
+  o = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+}
