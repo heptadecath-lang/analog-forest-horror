@@ -1,0 +1,77 @@
+package dev.analogforest
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.util.Log
+
+/**
+ * GPU side of an imported GLB model: one GpuMesh per chunk, one texture per embedded image.
+ * Everything is created once at start-up; draw() does no allocation.
+ */
+class GlbRender private constructor(
+    private val chunks: List<GlbChunk>,
+    private val meshes: List<GpuMesh>,
+    private val tex: IntArray
+) {
+    /** Lit pass: sets the base colour and texture of each chunk, then draws it. */
+    fun draw(p: Prog) {
+        for (i in chunks.indices) {
+            val c = chunks[i]
+            val id = if (c.image >= 0 && c.image < tex.size) tex[c.image] else 0
+            p.f3("uBaseColor", c.color[0], c.color[1], c.color[2])
+            p.f("uHasTex", if (id != 0) 1f else 0f)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+            meshes[i].draw()
+        }
+    }
+
+    /** Geometry only, for the shadow pass (the program already holds the light matrix). */
+    fun drawGeometry() {
+        for (m in meshes) m.draw()
+    }
+
+    companion object {
+        /**
+         * Loads and uploads the model. Returns null and logs when the asset cannot be read or parsed,
+         * so a broken model never stops the game.
+         */
+        fun load(ctx: Context, path: String, placement: FloatArray): GlbRender? = try {
+            val bytes = ctx.assets.open(path).use { it.readBytes() }
+            val model = Glb.parse(bytes)
+            val chunks = GlbConvert.toChunks(model, placement)
+            val tex = IntArray(model.images.size) { i ->
+                if (model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
+            }
+            GlbRender(chunks, chunks.map { GpuMesh(it.md) }, tex)
+        } catch (e: Exception) {
+            Log.e("GlbRender", "model $path not loaded: ${e.message}")
+            null
+        }
+
+        /** Decodes PNG/JPEG on the CPU, downsamples above 2048 px, uploads with mipmaps. Returns 0 on failure. */
+        private fun uploadImage(bytes: ByteArray): Int {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            val big = maxOf(opts.outWidth, opts.outHeight)
+            if (big <= 0) return 0
+            var sample = 1
+            while (big / sample > 2048) sample *= 2
+            val decode = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decode) ?: return 0
+            val t = IntArray(1)
+            GLES20.glGenTextures(1, t, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, t[0])
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+            bmp.recycle()
+            return t[0]
+        }
+    }
+}

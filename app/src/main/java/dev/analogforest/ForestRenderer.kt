@@ -51,6 +51,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pShadowTrunk: Prog
     private lateinit var pShadowLeaf: Prog
     private lateinit var pShadowSolid: Prog
+    private lateinit var pModel: Prog
+    private var glb: GlbRender? = null
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -66,6 +68,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private var lastNs = 0L
     private var frame = 0
+
+    companion object {
+        /** Packed into the APK from the repository's assets/ folder. */
+        const val MODEL_PATH = "effects/models/body/rocketbox.glb"
+    }
 
     // look constants
     private val fogDensity = 0.0035f   // clear day: only the distant haze
@@ -87,8 +94,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pShadowTrunk = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1")
         pShadowLeaf = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1\n#define MODE_FOLIAGE 1")
         pShadowSolid = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "")
+        pModel = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_MODEL 1")
 
-        for (p in listOf(pTerrain, pBark, pFoliage, pTrench)) {
+        for (p in listOf(pTerrain, pBark, pFoliage, pTrench, pModel)) {
             p.use()
             p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uAlbC", 5); p.i("uNorC", 6)
             p.i("uShadow", 7)
@@ -126,6 +134,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
 
         makeShadowMap()
+        // placement: model space as it is for now; the scene placement is applied in the next step
+        glb = GlbRender.load(ctx, MODEL_PATH, floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f))
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
@@ -335,6 +345,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pShadowSolid.f("uSway", 0f)
         for (m in 0 until Trench.MATS) trenchMesh[m]?.draw()
         fallenMesh.draw()
+        glb?.drawGeometry()
 
         // ---- scene pass ----
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
@@ -396,6 +407,13 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pTrench.f("uKind", Trench.MAT_WOOD.toFloat())
         tex(0, barkA); tex(1, barkN)
         fallenMesh.draw()
+
+        // imported soldier model (GLB), lit and shadowed like everything else
+        pModel.use()
+        pModel.mat("uVP", vp)
+        lightUniforms(pModel)
+        pModel.f("uSway", 0f)
+        glb?.draw(pModel)
 
         // falling snow
         GLES20.glEnable(GLES20.GL_BLEND)

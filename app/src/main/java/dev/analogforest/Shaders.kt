@@ -102,6 +102,8 @@ uniform float uSky;      // sky fill light
 uniform vec3 uSunDir;    // unit vector TOWARDS the sun
 uniform vec3 uSunCol;    // direct sun colour and intensity (warm, ~5500 K)
 uniform float uWet;      // how wet everything is, 0..1
+uniform vec3 uBaseColor; // imported GLB model: base colour factor
+uniform float uHasTex;   // 1 when the model's base colour texture is bound on unit 0
 uniform float uTime;
 
 const float PI = 3.14159265;
@@ -243,6 +245,12 @@ void main(){
   albedo = mix(albedo, vec3(0.62, 0.65, 0.70), ts * 0.65);
   snowAmt = ts;
   rough = mix(rough, 0.95, ts);
+#elif defined(MODE_MODEL)
+  // imported model (GLB): base colour factor times its base colour texture when it has one
+  vec3 texCol = uHasTex > 0.5 ? texture(uAlbA, vUv).rgb : vec3(1.0);
+  albedo = texCol * uBaseColor;
+  rough = 0.6;
+  N = Ng;
 #else
   vec4 lf = texture(uAlbA, vUv);
   if (lf.a < 0.5) discard;
