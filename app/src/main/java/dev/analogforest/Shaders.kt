@@ -380,6 +380,9 @@ void main(){
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, 0.78);
   col *= mix(vec3(0.92, 1.0, 1.08), vec3(1.06, 1.0, 0.92), smoothstep(0.0, 0.5, luma));
+  // filmic shoulder: highlights above 0.8 roll off softly instead of clipping flat
+  vec3 hiK = max(col - 0.8, vec3(0.0));
+  col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-hiK / 0.2));
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
 
   float fr = floor(uTime * 24.0);
@@ -396,7 +399,9 @@ void main(){
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 
-  col *= 1.0 - smoothstep(0.45, 1.25, sqrt(r2)) * 0.55;   // soft lens vignette, corners only
+  // soft lens vignette, corners only; the corners also drift slightly cool
+  float vig = smoothstep(0.45, 1.25, sqrt(r2));
+  col *= (1.0 - vig * 0.55) * mix(vec3(1.0), vec3(0.97, 0.98, 1.02), vig);
   // very faint lens dirt, fixed to the lens (uses pre-fisheye vUv)
   col *= 0.98 + 0.02 * hash12(floor(vUv * vec2(18.0, 10.0)) + floor(uTime * 0.5));
 
