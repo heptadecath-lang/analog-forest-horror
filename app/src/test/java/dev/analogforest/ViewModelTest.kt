@@ -40,7 +40,7 @@ class ViewModelTest {
         // a point 10 cm in front of the hold (towards the muzzle, -Z) must go down at a run
         val m = FloatArray(16)
         ViewModel.swayMatrix(m, -0.55f, 0f, 0f, 0f, 0f)
-        val y = m[4] * ViewModel.HOLD_X + m[5] * ViewModel.HOLD_Y + m[6] * (ViewModel.HOLD_Z - 0.1f) + m[13]
+        val y = m[1] * ViewModel.HOLD_X + m[5] * ViewModel.HOLD_Y + m[9] * (ViewModel.HOLD_Z - 0.1f) + m[13]
         assert(y < ViewModel.HOLD_Y) { "muzzle should drop: y=$y" }
     }
 }
