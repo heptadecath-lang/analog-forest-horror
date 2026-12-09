@@ -65,12 +65,12 @@ object ViewModel {
         val sleeves = MeshData()
         // right arm: bent, elbow low, forearm up to the grip
         sleeves.tube(
-            listOf(V3(0.22f, 0.06f, -0.12f), V3(0.31f, -0.25f, -0.18f), V3(0.22f, -0.24f, -0.33f)),
+            listOf(V3(0.16f, -0.22f, -0.04f), V3(0.26f, -0.52f, -0.16f), V3(0.22f, -0.25f, -0.34f)),
             floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
         )
         // left arm: elbow low on the left, forearm reaching across under the grip
         sleeves.tube(
-            listOf(V3(-0.22f, 0.06f, -0.12f), V3(-0.08f, -0.18f, -0.26f), V3(0.12f, -0.28f, -0.38f)),
+            listOf(V3(-0.16f, -0.22f, -0.04f), V3(-0.02f, -0.56f, -0.20f), V3(0.12f, -0.27f, -0.40f)),
             floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
         )
         val hands = MeshData()

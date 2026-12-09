@@ -484,9 +484,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
             pModel.f("uHasTex", 0f)
-            pModel.f3("uBaseColor", 0.13f, 0.12f, 0.10f)
+            pModel.f3("uBaseColor", 0.50f, 0.50f, 0.48f)
             armsMesh?.draw()
-            pModel.f3("uBaseColor", 0.09f, 0.08f, 0.07f)
+            pModel.f3("uBaseColor", 0.60f, 0.57f, 0.52f)
             handsMesh?.draw()
         }
 
