@@ -355,6 +355,8 @@ void main(){
   float dirt = smoothstep(0.55, 0.8, dn);
   sc += bloomSum * dirt * 1.6;
   sc *= 1.0 - dirt * 0.04;
+  // halation: bright light bleeds warm orange into the halo around it (sensor and glass)
+  sc += bloomSum * vec3(1.0, 0.45, 0.30) * 0.35;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -389,6 +391,8 @@ void main(){
   if (d >= 0.99999) col = mix(vec3(0.38, 0.40, 0.44), vec3(0.24, 0.27, 0.33), smoothstep(0.0, 0.75, uv.y));
 
   col *= uExposure;
+  // exposure breathing: the auto-exposure of a body camera drifts about 1% (uExposure is unchanged)
+  col *= 1.0 + 0.006 * sin(uTime * 2.3) + 0.004 * (hash12(vec2(floor(uTime * 6.0), 1.0)) - 0.5);
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   // UE5-like contrast: crush the blacks slightly, highlights stay unclipped
   col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
