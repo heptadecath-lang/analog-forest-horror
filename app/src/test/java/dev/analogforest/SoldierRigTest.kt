@@ -122,16 +122,21 @@ class SoldierRigTest {
         val r = SoldierRig()
         var t = 0f
         r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f)
+        // hand offset from the chest bone, measured against the resting offset
+        val rest = r.pointX(SoldierRig.P_WRIST_R) - r.chestX
+        fun swing(): Float = abs((r.pointX(SoldierRig.P_WRIST_R) - r.chestX) - rest)
         var phase = 0f
         var peak = 0f
-        repeat(60) { t += dt; phase += 0.3f; r.update(dt, t, 0f, 0f, 2.1f, 2.1f, phase)
-            peak = maxOf(peak, abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX)) }
-        // stop: the legs stop, but the arms should carry on for a moment before they settle
-        var afterStop = 0f
+        repeat(60) {
+            t += dt; phase += 0.3f
+            r.update(dt, t, 0f, 0f, 2.1f, 2.1f, phase)
+            peak = maxOf(peak, swing())
+        }
+        assertTrue("arms must swing while walking", peak > 0.05f)
+        // stop: the legs stop, the arms carry on for a moment, then settle
         repeat(3) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, phase) }
-        afterStop = abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX)
-        assertTrue("arms must keep moving after stop", afterStop > 0.01f)
+        assertTrue("arms must keep moving after stop", swing() > 0.01f)
         repeat(90) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, phase) }
-        assertTrue("arms must settle", abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX) < 0.02f)
+        assertTrue("arms must settle", swing() < 0.02f)
     }
 }
