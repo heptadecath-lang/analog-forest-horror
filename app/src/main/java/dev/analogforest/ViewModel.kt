@@ -65,12 +65,12 @@ object ViewModel {
         val sleeves = MeshData()
         // right arm: bent, elbow low, forearm up to the grip
         sleeves.tube(
-            listOf(V3(0.20f, -0.36f, -0.04f), V3(0.30f, -0.62f, -0.18f), V3(0.23f, -0.30f, -0.36f)),
+            listOf(V3(0.22f, 0.06f, -0.12f), V3(0.31f, -0.25f, -0.18f), V3(0.22f, -0.24f, -0.33f)),
             floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
         )
         // left arm: elbow low on the left, forearm reaching across under the grip
         sleeves.tube(
-            listOf(V3(-0.20f, -0.36f, -0.04f), V3(-0.14f, -0.66f, -0.20f), V3(0.12f, -0.31f, -0.40f)),
+            listOf(V3(-0.22f, 0.06f, -0.12f), V3(-0.08f, -0.18f, -0.26f), V3(0.12f, -0.28f, -0.38f)),
             floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
         )
         val hands = MeshData()
@@ -78,7 +78,7 @@ object ViewModel {
         hands.tube(listOf(V3(HOLD_X, HOLD_Y + 0.02f, HOLD_Z + 0.02f), V3(HOLD_X, HOLD_Y - 0.02f, HOLD_Z - 0.02f)),
             floatArrayOf(0.04f, 0.04f), 8, 1f, 1f)
         // left hand supports from below and in front of the right
-        hands.tube(listOf(V3(0.10f, -0.28f, -0.44f), V3(0.18f, -0.28f, -0.47f)),
+        hands.tube(listOf(V3(0.10f, -0.25f, -0.43f), V3(0.18f, -0.25f, -0.46f)),
             floatArrayOf(0.035f, 0.035f), 8, 1f, 1f)
         return Pair(sleeves, hands)
     }
