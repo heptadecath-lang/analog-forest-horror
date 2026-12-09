@@ -59,6 +59,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     // look constants
     private val fogDensity = 0.008f
 
+    // sun: 38 degrees above the horizon, on the trench axis (+Z), so the light runs down the trench
+    private val sunDirY = sin(38f * PI.toFloat() / 180f)
+    private val sunDirZ = cos(38f * PI.toFloat() / 180f)
+
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Textures.init()
         val w = game.world
@@ -219,8 +223,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private fun lightUniforms(p: Prog) {
         p.f3("uCam", game.ex, game.ey, game.ez)
-        // overcast winter day: no sun, cold diffused grey sky light
-        p.f("uAmbient", 0.38f)
+        // clear winter day: a warm low sun plus the blue sky as fill light
+        p.f3("uSunDir", 0f, sunDirY, sunDirZ)
+        p.f3("uSunCol", 0.85f, 0.79f, 0.68f)
+        p.f("uAmbient", 0.18f)
         p.f("uSky", 0.22f)
         p.f("uWet", 0.0f)
         p.f("uHdr", hdrScale)

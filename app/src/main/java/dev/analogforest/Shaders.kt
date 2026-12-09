@@ -78,7 +78,9 @@ uniform float uAmbient;
 uniform float uHdr;
 uniform vec2 uTexScale;
 uniform float uKind;     // trench material: 0 earth, 1 wood, 2 dark interior, 3 canvas
-uniform float uSky;      // overcast sky light, the only light on a dull winter day
+uniform float uSky;      // sky fill light
+uniform vec3 uSunDir;    // unit vector TOWARDS the sun
+uniform vec3 uSunCol;    // direct sun colour and intensity (warm, ~5500 K)
 uniform float uWet;      // how wet everything is, 0..1
 uniform float uTime;
 
@@ -221,8 +223,8 @@ void main(){
 #endif
   vec3 V = normalize(uCam - vWorld);
   // UE5-style overcast: hemisphere gradient, not one flat sky colour.
-  vec3 skyZen = vec3(0.55, 0.59, 0.66);
-  vec3 skyHor = vec3(0.36, 0.39, 0.44);
+  vec3 skyZen = vec3(0.30, 0.50, 0.86);   // clear blue overhead: the cool fill light
+  vec3 skyHor = vec3(0.74, 0.82, 0.92);   // pale haze at the horizon
   vec3 skyCol = mix(skyHor, skyZen, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
   // cheap hemisphere AO: up-facing surfaces get full light, undersides and
   // contact areas (trench floor, under trees) are darkened.
@@ -230,6 +232,9 @@ void main(){
   vec3 col = albedo * uAmbient * skyCol;
   col += albedo * uSky * max(N.y, 0.0) * skyCol;
   col *= ao;
+  // direct sun: warm key light from uSunDir, the sky above is the cool fill
+  float ndl = max(dot(N, uSunDir), 0.0);
+  col += albedo * uSunCol * ndl;
   // cold bounce from the snow below: vertical surfaces pick up light
   // reflected off the snow.
   col += albedo * snowAmt * 0.06 * vec3(0.55, 0.58, 0.62) * (1.0 - abs(N.y));
@@ -237,9 +242,8 @@ void main(){
   vec3 R = reflect(-V, N);
   float glint = pow(max(dot(R, vec3(0.0, 1.0, 0.0)), 0.0), 24.0) * snowAmt;
   col += glint * 0.06 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
-  // sun glint on snow: low winter sun from the south-west (fixed direction, overcast day).
-  // Each snow crystal is a tiny mirror; the rare few that line up with the sun flash.
-  vec3 sunD = normalize(vec3(0.42, 0.36, -0.83));
+  // sun glint on snow: each snow crystal is a tiny mirror; the rare few that line up with the sun flash.
+  vec3 sunD = uSunDir;
   float facing = max(dot(R, sunD), 0.0);
   float crystal = hash21(floor(vWorld.xz * 140.0) + floor(vWorld.y * 40.0));
   float flash = step(0.93, crystal) * pow(facing, 40.0);
