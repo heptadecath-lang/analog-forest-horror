@@ -1,5 +1,7 @@
 package dev.analogforest
 
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Engine-ready piece of a model: one MeshData (16-bit indices) plus its material. */
@@ -76,5 +78,31 @@ object GlbConvert {
             if (v > b[3 + c]) b[3 + c] = v
         }
         return b
+    }
+
+    /**
+     * Placement that stands the model on the ground: uniform scale so its height is [heightM],
+     * footprint centre at (x, z), lowest point at [groundY], turned by [yaw] about Y.
+     * Model forward is taken as +Z: yaw of -PI/2 turns it to face -X.
+     */
+    fun placeOnGround(model: GlbModel, x: Float, z: Float, groundY: Float, heightM: Float, yaw: Float): FloatArray {
+        val b = bounds(model)
+        val h = b[4] - b[1]
+        require(h > 1e-6f) { "model has no height" }
+        val s = heightM / h
+        val c = cos(yaw)
+        val sn = sin(yaw)
+        // rotation about Y times scale, column-major: x' = c*x + sn*z, z' = -sn*x + c*z
+        val m0 = c * s; val m2 = -sn * s
+        val m5 = s
+        val m8 = sn * s; val m10 = c * s
+        // footprint centre at the lowest point, in model space
+        val cx = (b[0] + b[3]) / 2f
+        val cy = b[1]
+        val cz = (b[2] + b[5]) / 2f
+        val tx = x - (m0 * cx + m8 * cz)
+        val ty = groundY - m5 * cy
+        val tz = z - (m2 * cx + m10 * cz)
+        return floatArrayOf(m0, 0f, m2, 0f, 0f, m5, 0f, 0f, m8, 0f, m10, 0f, tx, ty, tz, 1f)
     }
 }

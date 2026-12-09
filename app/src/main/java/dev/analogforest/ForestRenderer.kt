@@ -72,6 +72,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     companion object {
         /** Packed into the APK from the repository's assets/ folder. */
         const val MODEL_PATH = "effects/models/body/rocketbox.glb"
+        /** Soldier height from the spec: 1.80 m, feet on the ground. */
+        const val SOLDIER_HEIGHT = 1.80f
     }
 
     // look constants
@@ -134,8 +136,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
 
         makeShadowMap()
-        // placement: model space as it is for now; the scene placement is applied in the next step
-        glb = GlbRender.load(ctx, MODEL_PATH, floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f))
+        // soldier stands on the spawn side of the trench, 6 m west of its axis, facing the spawn (-X)
+        val sx = Trench.TX - 6f
+        val sz = game.world.trench.tz + 4f
+        glb = GlbRender.load(ctx, MODEL_PATH) { m ->
+            GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
+        }
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]

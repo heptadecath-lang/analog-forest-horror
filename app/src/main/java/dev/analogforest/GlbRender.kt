@@ -38,10 +38,10 @@ class GlbRender private constructor(
          * Loads and uploads the model. Returns null and logs when the asset cannot be read or parsed,
          * so a broken model never stops the game.
          */
-        fun load(ctx: Context, path: String, placement: FloatArray): GlbRender? = try {
+        fun load(ctx: Context, path: String, place: (GlbModel) -> FloatArray): GlbRender? = try {
             val bytes = ctx.assets.open(path).use { it.readBytes() }
             val model = Glb.parse(bytes)
-            val chunks = GlbConvert.toChunks(model, placement)
+            val chunks = GlbConvert.toChunks(model, place(model))
             val tex = IntArray(model.images.size) { i ->
                 if (model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
             }
