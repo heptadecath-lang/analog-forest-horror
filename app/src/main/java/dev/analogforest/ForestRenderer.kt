@@ -5,6 +5,7 @@ import android.opengl.GLES20
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import android.util.Log
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
@@ -41,8 +42,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var grassA = 0; private var grassN = 0; private var hasGrass = false
     private var leafTex = 0
 
-    // shadows: one 2048 depth map from the sun, following the camera
-    private val shadowRes = 2048
+    // shadows: one 1536 depth map from the sun, following the camera.
+    // 2048 -> 1536 saves 44% of the shadow rasterization; the texel is 4.4 cm
+    // over the 68 m ortho box, still crisp under PCF 3x3 (sunny 4/4 softened the penumbra).
+    private val shadowRes = 1536
     private var shadowFbo = 0
     private var shadowDepth = 0
     private val lightView = FloatArray(16)
@@ -68,6 +71,14 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private var lastNs = 0L
     private var frame = 0
+
+    // adaptive resolution + perf logging (issue perf-25fps): the scene FBO scale
+    // floats between 0.62 and 0.75 so the frame rate holds 20-25 FPS on Adreno 618.
+    // The look is unchanged at 0.75; below that the picture only gets uniformly softer.
+    private val dynRes = DynRes()
+    private var sceneScale = DynRes.MAX
+    private var emaMs = 0f
+    private var sumShadowNs = 0L; private var sumSceneNs = 0L; private var sumPostNs = 0L
 
     companion object {
         /** Packed into the APK from the repository's assets/ folder. */
@@ -163,14 +174,28 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         screenW = width; screenH = height
-        sw = ((width * 0.75f).toInt() and 1.inv()).coerceAtLeast(2)
-        sh = ((height * 0.75f).toInt() and 1.inv()).coerceAtLeast(2)
-        sceneFbo = makeFbo(sw, sh, true, true)
-        if (sceneFbo == null) { hdr = false; sceneFbo = makeFbo(sw, sh, false, true) } else hdr = true
-        hdrScale = if (hdr) 1f else 0.25f
+        sceneScale = DynRes.MAX
+        emaMs = 0f
+        rebuildSceneFbo()
         val ow = 1280
         val oh = (1280f * height / width).toInt().coerceAtLeast(64)
         overlay = Overlay(ow, oh).also { it.init() }
+    }
+
+    /** (Re)builds the scene FBO at the current [sceneScale]; deletes the old one. Runs on the GL thread. */
+    private fun rebuildSceneFbo() {
+        sceneFbo?.let { deleteFbo(it) }
+        sw = ((screenW * sceneScale).toInt() and 1.inv()).coerceAtLeast(2)
+        sh = ((screenH * sceneScale).toInt() and 1.inv()).coerceAtLeast(2)
+        sceneFbo = makeFbo(sw, sh, true, true)
+        if (sceneFbo == null) { hdr = false; sceneFbo = makeFbo(sw, sh, false, true) } else hdr = true
+        hdrScale = if (hdr) 1f else 0.25f
+    }
+
+    private fun deleteFbo(f: Fbo) {
+        GLES20.glDeleteFramebuffers(1, intArrayOf(f.fbo), 0)
+        GLES20.glDeleteTextures(1, intArrayOf(f.color), 0)
+        if (f.depth != 0) GLES20.glDeleteTextures(1, intArrayOf(f.depth), 0)
     }
 
     private fun tex(unit: Int, id: Int) {
@@ -219,7 +244,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         return Fbo(f[0], color, depth, w, h)
     }
 
-    /** Depth-only 2048 texture with hardware compare, attached to a framebuffer with no colour buffer. */
+    /** Depth-only 1536 texture with hardware compare, attached to a framebuffer with no colour buffer. */
     private fun makeShadowMap() {
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -315,6 +340,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val now = System.nanoTime()
         val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) * 1e-9f)
         lastNs = now
+        // rolling average frame time (raw dt, not the gameplay-clamped one): the load signal
+        val dtMs = dt * 1000f
+        emaMs = if (emaMs == 0f) dtMs else emaMs * 0.9f + dtMs * 0.1f
         game.update(dt.coerceIn(0.001f, 0.05f))
         frame++
         computeMatrices()
@@ -325,6 +353,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
         // ---- shadow pass: depth from the sun. Casters are the same culled instances the scene draws
         // (trees and bushes near the camera), the trench and the fallen trees. Distant trees only receive.
+        val tShadow0 = System.nanoTime()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadowFbo)
         GLES20.glViewport(0, 0, shadowRes, shadowRes)
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
@@ -352,8 +381,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         for (m in 0 until Trench.MATS) trenchMesh[m]?.draw()
         fallenMesh.draw()
         glb?.drawGeometry()
+        sumShadowNs += System.nanoTime() - tShadow0
 
         // ---- scene pass ----
+        val tScene0 = System.nanoTime()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
         GLES20.glViewport(0, 0, scene.w, scene.h)
         // Depth test was never enabled: the depth texture stayed at 1.0,
@@ -435,8 +466,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES20.glDrawArrays(GLES20.GL_POINTS, 0, snowCount)
         GLES20.glDepthMask(true)
         GLES20.glDisable(GLES20.GL_BLEND)
+        sumSceneNs += System.nanoTime() - tScene0
 
         // ---- camera / post ----
+        val tPost0 = System.nanoTime()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, screenW, screenH)
         GLES30.glBindVertexArray(emptyVao)
@@ -457,5 +490,24 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uBlink", game.blink())
         pPost.f("uFisheye", 0.14f)   // bodycam barrel, issue #14
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
+        sumPostNs += System.nanoTime() - tPost0
+
+        // perf report + adaptive resolution, once per 60 frames. The log line is what
+        // decides the next step: read it with `adb logcat | grep AFH_PERF`.
+        if (frame % 60 == 0) {
+            Log.i(
+                "AFH_PERF",
+                "fps=%.1f shadow=%.1fms scene=%.1fms post=%.1fms scale=%.2f".format(
+                    1000f / emaMs.coerceAtLeast(0.1f),
+                    sumShadowNs / 60f / 1e6f, sumSceneNs / 60f / 1e6f, sumPostNs / 60f / 1e6f, sceneScale
+                )
+            )
+            sumShadowNs = 0L; sumSceneNs = 0L; sumPostNs = 0L
+            val next = dynRes.step(emaMs, sceneScale)
+            if (next != sceneScale) {
+                sceneScale = next
+                rebuildSceneFbo()
+            }
+        }
     }
 }
