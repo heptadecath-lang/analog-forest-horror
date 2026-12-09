@@ -139,7 +139,8 @@ float sunShadow(vec4 ls){
   float sum = 0.0;
   for (int y = -1; y <= 1; y++) {
     for (int x = -1; x <= 1; x++) {
-      vec2 o = vec2(float(x), float(y)) * uShadowTexel;
+      // 1.5 texel radius: soft penumbra edges without losing the shape of the shadow
+      vec2 o = vec2(float(x), float(y)) * uShadowTexel * 1.5;
       sum += texture(uShadow, vec3(sp.xy + o, sp.z - 0.0004));
     }
   }
@@ -262,7 +263,12 @@ void main(){
   vec3 skyCol = mix(skyHor, skyZen, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
   // cheap hemisphere AO: up-facing surfaces get full light, undersides and
   // contact areas (trench floor, under trees) are darkened.
+#if defined(MODE_TRENCH) || defined(MODE_BARK)
+  // contact darkening: trench walls and logs fall into their own shadow
+  float ao = 0.50 + 0.50 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+#else
   float ao = 0.70 + 0.30 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+#endif
   vec3 col = albedo * uAmbient * skyCol;
   col += albedo * uSky * max(N.y, 0.0) * skyCol;
   col *= ao;
