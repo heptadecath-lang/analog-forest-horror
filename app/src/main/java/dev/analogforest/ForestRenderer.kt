@@ -56,6 +56,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pShadowSolid: Prog
     private lateinit var pModel: Prog
     private var glb: GlbRender? = null
+    private var gun: GlbRender? = null
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -83,8 +84,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     companion object {
         /** Packed into the APK from the repository's assets/ folder. */
         const val MODEL_PATH = "effects/models/body/rocketbox.glb"
+        /** First-person pistol (9 mm, 21 meshes, no skin). Loaded in step 1, drawn from step 2. */
+        const val GUN_PATH = "effects/models/body/glock17.glb"
         /** Soldier height from the spec: 1.80 m, feet on the ground. */
         const val SOLDIER_HEIGHT = 1.80f
+        /** Placeholder model height for step 1 only; real view-space scale comes in step 2. */
+        const val GUN_PLACEHOLDER_M = 0.2f
     }
 
     // look constants
@@ -152,6 +157,10 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val sz = game.world.trench.tz + 4f
         glb = GlbRender.load(ctx, MODEL_PATH) { m ->
             GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
+        }
+        // step 1: the pistol is parsed and uploaded here; placement and drawing come in step 2
+        gun = GlbRender.load(ctx, GUN_PATH) { m ->
+            GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), GUN_PLACEHOLDER_M, 0f)
         }
 
         val a = IntArray(1)
