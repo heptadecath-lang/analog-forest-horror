@@ -83,7 +83,7 @@ class SoldierRig {
         const val J_COUNT = 17
 
         /** Joint limits in radians, index order as above. Clamped on every update. */
-        private val LO = floatArrayOf(
+        internal val LO = floatArrayOf(
             radOf(-120f), radOf(-120f),   // hip
             radOf(0f), radOf(0f),         // knee
             radOf(-45f), radOf(-45f),     // ankle
@@ -94,7 +94,7 @@ class SoldierRig {
             radOf(-60f), radOf(-60f),     // wrist flexion
             radOf(-40f), radOf(-40f)      // wrist deviation
         )
-        private val HI = floatArrayOf(
+        internal val HI = floatArrayOf(
             radOf(30f), radOf(30f),
             radOf(130f), radOf(130f),
             radOf(20f), radOf(20f),
@@ -380,5 +380,37 @@ class SoldierRig {
         // hand segment (wrist to tip) runs along the barrel
         set(P_HAND_TIP_R, rx + xx * L_HAND, ry + xy * L_HAND, rz + xz * L_HAND)
         set(P_HAND_TIP_L, pointX(P_WRIST_L) + xx * L_HAND, pointY(P_WRIST_L) + xy * L_HAND, pointZ(P_WRIST_L) + xz * L_HAND)
+    }
+
+    /**
+     * Body mesh from the current pose, through [MeshData.tube] from Meshes.kt (6 sides).
+     * Allocates (V3 lists), so call it when the mesh is rebuilt, not every frame.
+     */
+    fun buildMesh(md: MeshData) {
+        limb(md, P_HIP_L, P_KNEE_L, P_ANKLE_L, 0.07f, 0.055f, 0.045f)
+        limb(md, P_HIP_R, P_KNEE_R, P_ANKLE_R, 0.07f, 0.055f, 0.045f)
+        limb(md, P_ANKLE_L, P_TOE_L, 0.04f, 0.035f)
+        limb(md, P_ANKLE_R, P_TOE_R, 0.04f, 0.035f)
+        limb(md, P_SHOULDER_L, P_ELBOW_L, P_WRIST_L, 0.05f, 0.04f, 0.035f)
+        limb(md, P_SHOULDER_R, P_ELBOW_R, P_WRIST_R, 0.05f, 0.04f, 0.035f)
+        limb(md, P_WRIST_L, P_HAND_TIP_L, 0.03f, 0.025f)
+        limb(md, P_WRIST_R, P_HAND_TIP_R, 0.03f, 0.025f)
+        // torso: pelvis to chest to neck, tapered
+        md.tube(
+            listOf(pt(P_PELVIS), pt(P_CHEST), pt(P_NECK)),
+            floatArrayOf(0.16f, 0.15f, 0.06f), 6, 1f, 1f
+        )
+        // head: neck to crown
+        md.tube(listOf(pt(P_NECK), pt(P_CROWN)), floatArrayOf(0.06f, 0.10f), 6, 1f, 1f)
+    }
+
+    private fun pt(p: Int) = V3(pointX(p), pointY(p), pointZ(p))
+
+    private fun limb(md: MeshData, a: Int, b: Int, c: Int, r0: Float, r1: Float, r2: Float) {
+        md.tube(listOf(pt(a), pt(b), pt(c)), floatArrayOf(r0, r1, r2), 6, 1f, 1f)
+    }
+
+    private fun limb(md: MeshData, a: Int, b: Int, r0: Float, r1: Float) {
+        md.tube(listOf(pt(a), pt(b)), floatArrayOf(r0, r1), 6, 1f, 1f)
     }
 }
