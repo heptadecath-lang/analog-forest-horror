@@ -61,6 +61,7 @@ class SoldierRigTest {
     @Test
     fun socketPointsAlongBarrel() {
         val r = SoldierRig()
+        // the socket is only defined in the weapon pose: aim first and let it blend in
         r.aiming = true
         var t = 0f
         repeat(60) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f) }
@@ -129,10 +130,9 @@ class SoldierRigTest {
         fun swing(): Float = abs((r.pointX(SoldierRig.P_WRIST_R) - r.chestX) - rest)
         var phase = 0f
         var peak = 0f
-        repeat(60) {
-            t += dt
-            // real gait rate: stepPhase advances speed*dt/STEP_LENGTH, as in Game.kt
-            phase += 2.1f * dt / SoldierRig.STEP_LENGTH
+        // realistic step rate, as in Game.kt: stepPhase += speed * dt / 0.72
+        repeat(120) {
+            t += dt; phase += 2.1f * dt / 0.72f
             r.update(dt, t, 0f, 0f, 2.1f, 2.1f, phase)
             peak = maxOf(peak, swing())
         }
