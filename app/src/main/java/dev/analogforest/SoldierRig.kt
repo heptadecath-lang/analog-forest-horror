@@ -47,6 +47,10 @@ class SoldierRig {
         const val FOREGRIP_L_FWD = 0.55f
         const val FOREGRIP_L_Y = 1.30f
 
+        /** Relaxed (default) pose: hands hang beside the hips, elbows slightly bent. */
+        const val RELAXED_HAND_Y = 0.92f
+        const val RELAXED_HAND_OUT = 0.04f
+
         const val STEP_LENGTH = 0.72f
         const val WEAPON_REF_LEN = 0.95f   // AK-12 reference
 
@@ -156,7 +160,17 @@ class SoldierRig {
     /** Forward lean of the torso, radians. Positive is forward. */
     var torsoTilt = 0f; private set
     private var move = 0f
-    private var armSwingRad = 0f
+    private val armGaitS = Spring(9f, 0.8f)
+    private val armInertiaS = Spring(9f, 0.8f)
+    private var aimBlend = 0f
+    private var armGait = 0f
+    private var armInertia = 0f
+
+    /** False: relaxed, arms hang. True: weapon-ready pose, blended in over ~0.3 s. */
+    var aiming = false
+
+    /** Weapon-ready blend, 0 relaxed .. 1 weapon. Read-only, for tests and debugging. */
+    val aimAmount: Float get() = aimBlend
     private var breathPhase = 0f
     private var breathY = 0f
     /** Chest rise from breathing, metres. */
@@ -223,8 +237,14 @@ class SoldierRig {
         angle[J_HIP_R] = radOf(28f) * s * move
         angle[J_KNEE_L] = REST_KNEE + (radOf(55f) - REST_KNEE) * max(0f, s) * move
         angle[J_KNEE_R] = REST_KNEE + (radOf(55f) - REST_KNEE) * max(0f, -s) * move
-        // arms counter-swing around the weapon pose: right with the left leg, left with the right leg
-        armSwingRad = radOf(8f) * s * move
+        // arms counter-swing: right with the left leg, left with the right leg.
+        // Walking swing is wide when relaxed, narrow when held on the weapon.
+        aimBlend += ((if (aiming) 1f else 0f) - aimBlend) * min(1f, dt * 6f)
+        val swingAmp = radOf(22f) + (radOf(8f) - radOf(22f)) * aimBlend
+        // the arms follow through springs: when the legs stop they keep swinging, then settle
+        armGait = armGaitS.step(swingAmp * s * move, dt)
+        // torso inertia: starting throws the arms back, stopping throws them forward
+        armInertia = armInertiaS.step((-acc * 0.012f).coerceIn(-0.15f, 0.15f), dt)
 
         // breathing: 1.5 Hz at rest, 2.6 Hz walking, as in the rig
         breathPhase = (breathPhase + 2f * PI_F * (1.5f + 1.1f * move) * dt) % (2f * PI_F)
@@ -258,7 +278,7 @@ class SoldierRig {
 
         solveLeg(-PELVIS_WIDTH / 2f, P_HIP_L, P_KNEE_L, P_ANKLE_L, P_TOE_L, J_HIP_L, J_KNEE_L, J_ANKLE_L)
         solveLeg(PELVIS_WIDTH / 2f, P_HIP_R, P_KNEE_R, P_ANKLE_R, P_TOE_R, J_HIP_R, J_KNEE_R, J_ANKLE_R)
-        solveArms(armSwingRad)
+        solveArms(armGait, armInertia)
         solveSocket()
     }
 
@@ -281,16 +301,25 @@ class SoldierRig {
     }
 
     /** Weapon pose: both hands solved by two-bone IK. Elbows follow from the reach. */
-    private fun solveArms(armSwing: Float) {
+    private fun solveArms(gait: Float, inertia: Float) {
         val cx = pointX(P_CHEST)
         val cy = pointY(P_CHEST)
         val cz = pointZ(P_CHEST)
+        val b = aimBlend
         set(P_SHOULDER_R, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz + SHOULDER_WIDTH / 2f)
         set(P_SHOULDER_L, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz - SHOULDER_WIDTH / 2f)
-        ik(P_SHOULDER_R, P_ELBOW_R, P_WRIST_R, J_SHOULDER_R, J_ELBOW_R,
-            cx + GRIP_R_FWD, GRIP_R_Y, cz + armLag, armSwing)
-        ik(P_SHOULDER_L, P_ELBOW_L, P_WRIST_L, J_SHOULDER_L, J_ELBOW_L,
-            cx + FOREGRIP_L_FWD, FOREGRIP_L_Y, cz + armLag, -armSwing)
+        // hand targets: relaxed hangs beside the hips, weapon holds the grips; blended by aimBlend
+        val rxRelax = cx + SHOULDER_FWD
+        val rzRelax = cz + SHOULDER_WIDTH / 2f + RELAXED_HAND_OUT
+        val lzRelax = cz - SHOULDER_WIDTH / 2f - RELAXED_HAND_OUT
+        val rTx = rxRelax + (cx + GRIP_R_FWD - rxRelax) * b
+        val rTy = RELAXED_HAND_Y + (GRIP_R_Y - RELAXED_HAND_Y) * b
+        val rTz = rzRelax + (cz - rzRelax) * b + armLag
+        val lTx = rxRelax + (cx + FOREGRIP_L_FWD - rxRelax) * b
+        val lTy = RELAXED_HAND_Y + (FOREGRIP_L_Y - RELAXED_HAND_Y) * b
+        val lTz = lzRelax + (cz - lzRelax) * b + armLag
+        ik(P_SHOULDER_R, P_ELBOW_R, P_WRIST_R, J_SHOULDER_R, J_ELBOW_R, rTx, rTy, rTz, gait + inertia)
+        ik(P_SHOULDER_L, P_ELBOW_L, P_WRIST_L, J_SHOULDER_L, J_ELBOW_L, lTx, lTy, lTz, -gait + inertia)
         angle[J_WRIST_L] = 0f; angle[J_WRIST_R] = 0f
         angle[J_WRIST_DEV_L] = 0f; angle[J_WRIST_DEV_R] = 0f
     }

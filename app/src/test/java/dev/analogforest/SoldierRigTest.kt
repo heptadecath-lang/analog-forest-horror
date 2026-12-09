@@ -46,7 +46,9 @@ class SoldierRigTest {
     @Test
     fun weaponPoseWithinTwoCentimetres() {
         val r = SoldierRig()
-        r.update(dt, 0f, 0f, 0f, 0f, 2.1f, 0f)
+        r.aiming = true
+        var t = 0f
+        repeat(60) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f) }
         val cx = r.chestX
         assertEquals(cx + SoldierRig.GRIP_R_FWD, r.pointX(SoldierRig.P_WRIST_R), 0.02f)
         assertEquals(SoldierRig.GRIP_R_Y, r.pointY(SoldierRig.P_WRIST_R), 0.02f)
@@ -101,5 +103,35 @@ class SoldierRigTest {
         SoldierRig().buildMesh(md)
         assertFalse(md.isEmpty())
         assertTrue("triangles ${md.idx.n / 3}", md.idx.n / 3 <= 3000)
+    }
+
+    @Test
+    fun relaxedArmsHangBesideHips() {
+        val r = SoldierRig()
+        var t = 0f
+        repeat(60) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f) }
+        assertEquals(0f, r.aimAmount, 1e-4f)
+        assertEquals(SoldierRig.RELAXED_HAND_Y, r.pointY(SoldierRig.P_WRIST_R), 0.02f)
+        assertEquals(SoldierRig.RELAXED_HAND_Y, r.pointY(SoldierRig.P_WRIST_L), 0.02f)
+        assertTrue(r.pointZ(SoldierRig.P_WRIST_R) > 0.2f)
+        assertTrue(r.pointZ(SoldierRig.P_WRIST_L) < -0.2f)
+    }
+
+    @Test
+    fun armsKeepSwingingAfterStop() {
+        val r = SoldierRig()
+        var t = 0f
+        r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f)
+        var phase = 0f
+        var peak = 0f
+        repeat(60) { t += dt; phase += 0.3f; r.update(dt, t, 0f, 0f, 2.1f, 2.1f, phase)
+            peak = maxOf(peak, abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX)) }
+        // stop: the legs stop, but the arms should carry on for a moment before they settle
+        var afterStop = 0f
+        repeat(3) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, phase) }
+        afterStop = abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX)
+        assertTrue("arms must keep moving after stop", afterStop > 0.01f)
+        repeat(90) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, phase) }
+        assertTrue("arms must settle", abs(r.pointX(SoldierRig.P_WRIST_R) - r.chestX) < 0.02f)
     }
 }
