@@ -190,6 +190,8 @@ class SoldierRig {
 
         solveLeg(-PELVIS_WIDTH / 2f, P_HIP_L, P_KNEE_L, P_ANKLE_L, P_TOE_L, J_HIP_L, J_KNEE_L, J_ANKLE_L)
         solveLeg(PELVIS_WIDTH / 2f, P_HIP_R, P_KNEE_R, P_ANKLE_R, P_TOE_R, J_HIP_R, J_KNEE_R, J_ANKLE_R)
+        solveArms(0f)
+        solveSocket()
     }
 
     private fun solveLeg(z: Float, pHip: Int, pKnee: Int, pAnkle: Int, pToe: Int, jHip: Int, jKnee: Int, jAnkle: Int) {
@@ -208,5 +210,107 @@ class SoldierRig {
         set(pKnee, kx, ky, z)
         set(pAnkle, ax, ay, z)
         set(pToe, tx, ty, z)
+    }
+
+    /** Weapon pose: both hands solved by two-bone IK. Elbows follow from the reach. */
+    private fun solveArms(armSwing: Float) {
+        val cx = pointX(P_CHEST)
+        val cy = pointY(P_CHEST)
+        val cz = pointZ(P_CHEST)
+        set(P_SHOULDER_R, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz + SHOULDER_WIDTH / 2f)
+        set(P_SHOULDER_L, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz - SHOULDER_WIDTH / 2f)
+        ik(P_SHOULDER_R, P_ELBOW_R, P_WRIST_R, J_SHOULDER_R, J_ELBOW_R,
+            cx + GRIP_R_FWD, GRIP_R_Y, cz, armSwing)
+        ik(P_SHOULDER_L, P_ELBOW_L, P_WRIST_L, J_SHOULDER_L, J_ELBOW_L,
+            cx + FOREGRIP_L_FWD, FOREGRIP_L_Y, cz, -armSwing)
+        angle[J_WRIST_L] = 0f; angle[J_WRIST_R] = 0f
+        angle[J_WRIST_DEV_L] = 0f; angle[J_WRIST_DEV_R] = 0f
+    }
+
+    /**
+     * Two-bone IK in the shoulder frame. The wrist ends on the target (clamped to reach),
+     * the elbow hangs down and back. [swing] rotates the target about the shoulder in the
+     * sagittal plane, which gives the counter-swing of the arms during a walk.
+     */
+    private fun ik(pS: Int, pE: Int, pW: Int, jS: Int, jE: Int, tx0: Float, ty0: Float, tz: Float, swing: Float) {
+        val sx = pointX(pS)
+        val sy = pointY(pS)
+        val sz = pointZ(pS)
+        // rotate the shoulder-to-target vector in the x-y plane
+        val rx0 = tx0 - sx
+        val ry0 = ty0 - sy
+        val cs = cos(swing)
+        val sn = sin(swing)
+        val tx = sx + rx0 * cs - ry0 * sn
+        val ty = sy + rx0 * sn + ry0 * cs
+        val rz = tz - sz
+
+        val U = L_UPPER_ARM
+        val F = L_FOREARM
+        val dx = tx - sx
+        val dy = ty - sy
+        val dist = sqrt(dx * dx + dy * dy + rz * rz).coerceIn(abs(U - F) + 1e-4f, U + F - 1e-4f)
+        val ux = dx / dist
+        val uy = dy / dist
+        val uz = rz / dist
+
+        // elbow: interior angle at the elbow gives the flexion
+        val cosPhi = ((U * U + F * F - dist * dist) / (2f * U * F)).coerceIn(-1f, 1f)
+        angle[jE] = (PI_F - acos(cosPhi)).coerceIn(LO[jE], HI[jE])
+
+        // upper arm: angle at the shoulder between the arm and the target line
+        val cosA = ((U * U + dist * dist - F * F) / (2f * U * dist)).coerceIn(-1f, 1f)
+        val alpha = acos(cosA)
+        // pole vector: down and back, orthogonalised against the target line
+        val px0 = -0.5f
+        val py0 = -1f
+        val pz0 = 0f
+        val dp = px0 * ux + py0 * uy + pz0 * uz
+        var nx = px0 - dp * ux
+        var ny = py0 - dp * uy
+        var nz = pz0 - dp * uz
+        val nl = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-6f)
+        nx /= nl; ny /= nl; nz /= nl
+        val ca = cos(alpha)
+        val sa = sin(alpha)
+        val ex = sx + U * (ca * ux + sa * nx)
+        val ey = sy + U * (ca * uy + sa * ny)
+        val ez = sz + U * (ca * uz + sa * nz)
+        set(pE, ex, ey, ez)
+        set(pW, sx + ux * dist, sy + uy * dist, sz + uz * dist)
+
+        // shoulder flexion from the upper-arm direction: a = atan2(-vx, -vy)
+        val vx = (ex - sx) / U
+        val vy = (ey - sy) / U
+        angle[jS] = atan2(-vx, -vy).coerceIn(LO[jS], HI[jS])
+    }
+
+    /** Weapon socket: origin at the right grip, +X along the barrel toward the foregrip, +Y up. */
+    private fun solveSocket() {
+        val rx = pointX(P_WRIST_R)
+        val ry = pointY(P_WRIST_R)
+        val rz = pointZ(P_WRIST_R)
+        var xx = pointX(P_WRIST_L) - rx
+        var xy = pointY(P_WRIST_L) - ry
+        var xz = pointZ(P_WRIST_L) - rz
+        val xl = sqrt(xx * xx + xy * xy + xz * xz).coerceAtLeast(1e-6f)
+        xx /= xl; xy /= xl; xz /= xl
+        // up, orthogonalised against the barrel
+        var yx = -xx * xy
+        var yy = 1f - xy * xy
+        var yz = -xz * xy
+        val yl = sqrt(yx * yx + yy * yy + yz * yz).coerceAtLeast(1e-6f)
+        yx /= yl; yy /= yl; yz /= yl
+        val zx = xy * yz - xz * yy
+        val zy = xz * yx - xx * yz
+        val zz = xx * yy - xy * yx
+        // column-major: X, Y, Z, origin
+        socket[0] = xx; socket[1] = xy; socket[2] = xz; socket[3] = 0f
+        socket[4] = yx; socket[5] = yy; socket[6] = yz; socket[7] = 0f
+        socket[8] = zx; socket[9] = zy; socket[10] = zz; socket[11] = 0f
+        socket[12] = rx; socket[13] = ry; socket[14] = rz; socket[15] = 1f
+        // hand segment (wrist to tip) runs along the barrel
+        set(P_HAND_TIP_R, rx + xx * L_HAND, ry + xy * L_HAND, rz + xz * L_HAND)
+        set(P_HAND_TIP_L, pointX(P_WRIST_L) + xx * L_HAND, pointY(P_WRIST_L) + xy * L_HAND, pointZ(P_WRIST_L) + xz * L_HAND)
     }
 }
