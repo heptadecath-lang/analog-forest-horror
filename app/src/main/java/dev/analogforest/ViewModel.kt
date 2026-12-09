@@ -56,6 +56,34 @@ object ViewModel {
     }
 
     /**
+     * Simple arms in camera space (built once; they follow the camera through the same frame as the gun):
+     * sleeves from the shoulders through the elbows to the wrists, and two hand stubs, the right on the
+     * grip and the left under it. Returns (sleeves, hands). Shoulder and hand points are estimates and
+     * need tuning on a phone.
+     */
+    fun arms(): Pair<MeshData, MeshData> {
+        val sleeves = MeshData()
+        // right arm: bent, elbow low, forearm up to the grip
+        sleeves.tube(
+            listOf(V3(0.20f, -0.36f, -0.04f), V3(0.30f, -0.62f, -0.18f), V3(0.23f, -0.30f, -0.36f)),
+            floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
+        )
+        // left arm: elbow low on the left, forearm reaching across under the grip
+        sleeves.tube(
+            listOf(V3(-0.20f, -0.36f, -0.04f), V3(-0.14f, -0.66f, -0.20f), V3(0.12f, -0.31f, -0.40f)),
+            floatArrayOf(0.05f, 0.04f, 0.03f), 10, 1f, 1f
+        )
+        val hands = MeshData()
+        // right hand wraps the grip (grip centre = HOLD_X/Y/Z)
+        hands.tube(listOf(V3(HOLD_X, HOLD_Y + 0.02f, HOLD_Z + 0.02f), V3(HOLD_X, HOLD_Y - 0.02f, HOLD_Z - 0.02f)),
+            floatArrayOf(0.04f, 0.04f), 8, 1f, 1f)
+        // left hand supports from below and in front of the right
+        hands.tube(listOf(V3(0.10f, -0.28f, -0.44f), V3(0.18f, -0.28f, -0.47f)),
+            floatArrayOf(0.035f, 0.035f), 8, 1f, 1f)
+        return Pair(sleeves, hands)
+    }
+
+    /**
      * The sun direction (unit, towards the sun, world space) written in camera space,
      * so the gun is lit by the same light as the world.
      */

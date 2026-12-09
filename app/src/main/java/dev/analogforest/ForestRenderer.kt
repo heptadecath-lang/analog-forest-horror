@@ -57,6 +57,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pModel: Prog
     private var glb: GlbRender? = null
     private var gun: GlbRender? = null
+    private var armsMesh: GpuMesh? = null
+    private var handsMesh: GpuMesh? = null
     // per-frame matrices of the first-person pass (preallocated, no allocation in draw)
     private val camBasis = FloatArray(6)
     private val gunFrame = FloatArray(16)
@@ -164,6 +166,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         }
         // first-person pistol: placed in camera space once, drawn every frame (see ViewModel)
         gun = GlbRender.load(ctx, GUN_PATH) { m -> ViewModel.placement(m) }
+        val (sleeves, hands) = ViewModel.arms()
+        armsMesh = GpuMesh(sleeves); handsMesh = GpuMesh(hands)
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
@@ -476,6 +480,14 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             pModel.f3("uCam", 0f, 0f, 0f)
             pModel.f3("uSunDir", gunSun[0], gunSun[1], gunSun[2])
             g.draw(pModel)
+            // arms and hands: plain colour, no texture, dim like the rest of the scene
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+            pModel.f("uHasTex", 0f)
+            pModel.f3("uBaseColor", 0.13f, 0.12f, 0.10f)
+            armsMesh?.draw()
+            pModel.f3("uBaseColor", 0.09f, 0.08f, 0.07f)
+            handsMesh?.draw()
         }
 
         // falling snow
