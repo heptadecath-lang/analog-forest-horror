@@ -237,6 +237,13 @@ void main(){
   vec3 R = reflect(-V, N);
   float glint = pow(max(dot(R, vec3(0.0, 1.0, 0.0)), 0.0), 24.0) * snowAmt;
   col += glint * 0.06 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
+  // sun glint on snow: low winter sun from the south-west (fixed direction, overcast day).
+  // Each snow crystal is a tiny mirror; the rare few that line up with the sun flash.
+  vec3 sunD = normalize(vec3(0.42, 0.36, -0.83));
+  float facing = max(dot(R, sunD), 0.0);
+  float crystal = hash21(floor(vWorld.xz * 140.0) + floor(vWorld.y * 40.0));
+  float flash = step(0.93, crystal) * pow(facing, 40.0);
+  col += flash * snowAmt * vec3(1.0, 0.98, 0.92) * 0.7;
   // broad cold sheen on snow at grazing view angles.
   float nvE = max(dot(N, V), 0.0);
   col += vec3(0.55, 0.60, 0.68) * pow(1.0 - nvE, 3.0) * 0.05 * (0.3 + snowAmt);
