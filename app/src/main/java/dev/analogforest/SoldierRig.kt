@@ -144,6 +144,20 @@ class SoldierRig {
     val chestY: Float get() = pointY(P_CHEST)
     val chestZ: Float get() = pointZ(P_CHEST)
 
+    // inertia (spec): torso omega 6 zeta 0.55 (as leanS), arms 9/0.8, head 12/0.9
+    private val accS = Spring(14f, 1f)
+    private val tiltS = Spring(6f, 0.55f)
+    private val armS = Spring(9f, 0.8f)
+    private val headYawS = Spring(12f, 0.9f)
+    private val headPitchS = Spring(12f, 0.9f)
+    private var started = false
+    private var lastSpeed = 0f
+    private var lastYaw = 0f
+    /** Forward lean of the torso, radians. Positive is forward. */
+    var torsoTilt = 0f; private set
+    /** Lateral lag of the hands (metres): arms trail a turn. */
+    var armLag = 0f; private set
+
     /** Column-major 4x4 weapon socket: origin at the right grip, +X along the barrel. */
     val socket = FloatArray(16)
 
@@ -175,6 +189,25 @@ class SoldierRig {
         this.bodyPitch = bodyPitch
         this.speed = speed
         this.phase = stepPhase
+        if (!started) {
+            started = true
+            lastYaw = bodyYaw
+            lastSpeed = speed
+        }
+
+        // weight: starting rocks the chest back, stopping pitches it forward (same link as the rig)
+        val accRaw = ((speed - lastSpeed) / dt).coerceIn(-12f, 12f)
+        lastSpeed = speed
+        val acc = accS.step(accRaw, dt)
+        torsoTilt = tiltS.step((-acc * 0.016f).coerceIn(-0.07f, 0.07f), dt)
+
+        // turn: arms trail, head lags then comes back
+        val yawRate = (bodyYaw - lastYaw) / dt
+        lastYaw = bodyYaw
+        armLag = armS.step((-yawRate * 0.03f).coerceIn(-0.06f, 0.06f), dt)
+        angle[J_NECK_YAW] = headYawS.step((-yawRate * 0.06f).coerceIn(radOf(-70f), radOf(70f)), dt)
+        angle[J_NECK_PITCH] = headPitchS.step(bodyPitch.coerceIn(radOf(-40f), radOf(35f)), dt)
+
         solve()
     }
 
@@ -186,8 +219,7 @@ class SoldierRig {
         for (i in 0 until J_COUNT) angle[i] = angle[i].coerceIn(LO[i], HI[i])
 
         set(P_PELVIS, PELVIS_X, Y_PELVIS, 0f)
-        // torso is upright in step 1; spring tilt arrives in step 4
-        val tilt = 0f
+        val tilt = torsoTilt
         val upX = sin(tilt)
         val upY = cos(tilt)
         set(P_CHEST, PELVIS_X + L_TORSO * upX, Y_PELVIS + L_TORSO * upY, 0f)
@@ -234,9 +266,9 @@ class SoldierRig {
         set(P_SHOULDER_R, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz + SHOULDER_WIDTH / 2f)
         set(P_SHOULDER_L, cx + SHOULDER_FWD, cy + (Y_SHOULDER - Y_CHEST), cz - SHOULDER_WIDTH / 2f)
         ik(P_SHOULDER_R, P_ELBOW_R, P_WRIST_R, J_SHOULDER_R, J_ELBOW_R,
-            cx + GRIP_R_FWD, GRIP_R_Y, cz, armSwing)
+            cx + GRIP_R_FWD, GRIP_R_Y, cz + armLag, armSwing)
         ik(P_SHOULDER_L, P_ELBOW_L, P_WRIST_L, J_SHOULDER_L, J_ELBOW_L,
-            cx + FOREGRIP_L_FWD, FOREGRIP_L_Y, cz, -armSwing)
+            cx + FOREGRIP_L_FWD, FOREGRIP_L_Y, cz + armLag, -armSwing)
         angle[J_WRIST_L] = 0f; angle[J_WRIST_R] = 0f
         angle[J_WRIST_DEV_L] = 0f; angle[J_WRIST_DEV_R] = 0f
     }
