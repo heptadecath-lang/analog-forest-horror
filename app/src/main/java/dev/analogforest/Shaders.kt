@@ -345,8 +345,13 @@ void main(){
   // subtle motion blur on fast turns, driven by the Bodycam rig shake amount
   float mbK = clamp(abs(uShake) * 0.30, 0.0, 0.30);
   sc = mix(sc, texture(uScene, uv + vec2(px.x * 2.0 * uShake, px.y * 1.0 * uShake)).rgb * uInvHdr, mbK);
-  float T = exp(-uFog * dist);
-  vec3 col = sc * T;
+  // depth fog: distant geometry fades into the horizon haze, not into black.
+  // Thicker close to the ground (cold ground mist); uFog itself is the base density.
+  float wy = w.y / w.w;
+  float dens = uFog * (1.0 + 0.8 * exp(-0.6 * max(wy, 0.0)));
+  float T = exp(-dens * dist);
+  vec3 haze = vec3(0.38, 0.40, 0.44);
+  vec3 col = mix(haze, sc, T);
   // overcast sky: bright haze at the horizon, darker cold zenith above
   if (d >= 0.99999) col = mix(vec3(0.38, 0.40, 0.44), vec3(0.24, 0.27, 0.33), smoothstep(0.0, 0.75, uv.y));
 
