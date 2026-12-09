@@ -23,11 +23,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     // geometry
     private lateinit var terrain: GpuMesh
-    private val trunkMesh = arrayOfNulls<GpuMesh>(3)
-    private val leafMesh = arrayOfNulls<GpuMesh>(3)
+    private val trunkMesh = arrayOfNulls<GpuMesh>(5)
+    private val leafMesh = arrayOfNulls<GpuMesh>(5)
     private lateinit var bushMesh: GpuMesh
     private val trenchMesh = arrayOfNulls<GpuMesh>(Trench.MATS)
-    private val treeMain = arrayOfNulls<InstBuf>(3)
+    private lateinit var fallenMesh: GpuMesh
+    private val treeMain = arrayOfNulls<InstBuf>(5)
     private lateinit var bushMain: InstBuf
     private var emptyVao = 0
     private var snowVao = 0
@@ -76,8 +77,15 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.use(); pPost.i("uScene", 0); pPost.i("uDepth", 1); pPost.i("uOverlay", 3)
 
         terrain = GpuMesh(Meshes.terrain(w))
-        for (v in 0 until 3) {
-            val (bark, leaf) = Meshes.tree(100 + v * 7, v == 2)
+        for (v in 0 until 5) {
+            // variants: 0 standard, 1 bushy, 2 dead, 3 wind-leaning, 4 tall thin
+            val (bark, leaf) = when (v) {
+                1 -> Meshes.tree(100 + v * 7, false, bushy = true)
+                2 -> Meshes.tree(100 + v * 7, true)
+                3 -> Meshes.tree(100 + v * 7, false, lean = 2.2f)
+                4 -> Meshes.tree(100 + v * 7, false, tall = true)
+                else -> Meshes.tree(100 + v * 7, false)
+            }
             trunkMesh[v] = GpuMesh(bark)
             leafMesh[v] = if (leaf.isEmpty()) null else GpuMesh(leaf)
             val cnt = w.trees.count { it.variant == v }
@@ -85,6 +93,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         }
         bushMesh = GpuMesh(Meshes.bush())
         bushMain = InstBuf(w.bushes.size)
+        fallenMesh = GpuMesh(w.fallenMesh)
         for (m in 0 until Trench.MATS) {
             val md = w.trench.meshes[m]
             trenchMesh[m] = if (md.isEmpty()) null else GpuMesh(md)
@@ -185,7 +194,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private fun buildInstances() {
         val w = game.world
-        for (v in 0 until 3) treeMain[v]!!.begin()
+        for (v in 0 until 5) treeMain[v]!!.begin()
         bushMain.begin()
         val ex = game.ex; val ez = game.ez
         var fhx = game.fx; var fhz = game.fz
@@ -204,7 +213,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             if (d2 > 45f * 45f) continue
             if (d2 < 64f || dx * fhx + dz * fhz > -3f) bushMain.add(b.x, b.y, b.z, b.rot, b.scale, b.seed)
         }
-        for (v in 0 until 3) treeMain[v]!!.upload()
+        for (v in 0 until 5) treeMain[v]!!.upload()
         bushMain.upload()
     }
 
@@ -259,7 +268,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         lightUniforms(pBark)
         pBark.f("uSway", 0.25f)
         tex(0, barkA); tex(1, barkN)
-        for (v in 0 until 3) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
+        for (v in 0 until 5) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
 
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         pFoliage.use()
@@ -267,7 +276,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         lightUniforms(pFoliage)
         tex(0, leafTex)
         pFoliage.f("uSway", 1.0f)
-        for (v in 0 until 3) leafMesh[v]?.drawInstanced(treeMain[v]!!)
+        for (v in 0 until 5) leafMesh[v]?.drawInstanced(treeMain[v]!!)
         pFoliage.f("uSway", 0.5f)
         bushMesh.drawInstanced(bushMain)
 
@@ -284,6 +293,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             if (m == Trench.MAT_EARTH) { tex(0, groundA); tex(1, groundN) } else { tex(0, barkA); tex(1, barkN) }
             mesh.draw()
         }
+        // fallen trees: static bark-textured mesh, same program, wood kind
+        // (up-facing trunk tops catch the shader snow tint like the logs)
+        pTrench.f("uKind", Trench.MAT_WOOD.toFloat())
+        tex(0, barkA); tex(1, barkN)
+        fallenMesh.draw()
 
         // falling snow
         GLES20.glEnable(GLES20.GL_BLEND)

@@ -159,6 +159,8 @@ class Game {
         }
         val (bx, bz) = world.trench.collide(px, pz, 0.3f)
         px = bx; pz = bz
+        val (fx, fz) = world.collideFallen(px, pz, 0.3f)
+        px = fx; pz = fz
     }
 
     private fun updateGlitch(dt: Float) {

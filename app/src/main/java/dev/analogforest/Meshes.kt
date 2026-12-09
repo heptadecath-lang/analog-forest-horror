@@ -42,6 +42,14 @@ class MeshData {
     fun tri(a: Int, b: Int, c: Int) { idx.add(a); idx.add(b); idx.add(c) }
     fun isEmpty() = idx.n == 0
 
+    /** Appends another mesh, re-basing its indices. Used to merge static pieces into one draw. */
+    fun append(o: MeshData) {
+        val base = vertexCount
+        for (i in 0 until o.v.n) v.add(o.v.a[i])
+        for (i in 0 until o.idx.n) idx.add(o.idx.a[i] + base)
+        vertexCount += o.vertexCount
+    }
+
     /** Tapered tube along a polyline. */
     fun tube(pts: List<V3>, radii: FloatArray, sides: Int, uRep: Float, vScale: Float) {
         var up = V3(0f, 1f, 0f)
@@ -125,23 +133,71 @@ object Meshes {
     fun bush(): MeshData {
         val m = MeshData()
         val r = Random(5)
-        for (i in 0 until 7) {
+        for (i in 0 until 9) {
             val a = r.nextFloat() * 6.283f
-            val rad = 0.1f + r.nextFloat() * 0.35f
-            m.cluster(V3(cos(a) * rad, 0.3f + r.nextFloat() * 0.5f, sin(a) * rad), 0.9f + r.nextFloat() * 0.6f, r, 3)
+            val rad = 0.1f + r.nextFloat() * 0.4f
+            m.cluster(V3(cos(a) * rad, 0.3f + r.nextFloat() * 0.55f, sin(a) * rad), 0.9f + r.nextFloat() * 0.7f, r, 3)
         }
+        // two low wide clusters so the bush reads as a snow-dusted mound, not a ball
+        m.cluster(V3(0f, 0.22f, 0f), 1.5f, r, 4)
+        m.cluster(V3(0.25f, 0.45f, -0.2f), 1.1f, r, 3)
         return m
     }
 
-    /** Returns (bark+branches, foliage). Unit size ~12 m tall. */
-    fun tree(seed: Int, dead: Boolean): Pair<MeshData, MeshData> {
+    /** A wind-fallen tree lying on the ground, built in world coordinates.
+     *  Trunk along a gently bent horizontal line, stub branches where the
+     *  crown broke off, upturned root plate at the butt end. */
+    fun fallenTree(x: Float, z: Float, rot: Float, len: Float, groundAt: (Float, Float) -> Float): MeshData {
+        val m = MeshData()
+        val c = cos(rot)
+        val s = sin(rot)
+        val rad = FloatArray(6)
+        for (k in 0..5) rad[k] = 0.34f * (1f - 0.75f * k / 5f)
+        val pts = ArrayList<V3>()
+        for (k in 0..5) {
+            val f = k / 5f
+            // gentle sideways bow, up to 0.5 m mid-length
+            val bend = sin(f * 3.14159f) * 0.5f
+            val wx = x + c * (f * len) - s * bend
+            val wz = z + s * (f * len) + c * bend
+            // rest on the snow: centre sits at 80% of the local radius above ground
+            pts.add(V3(wx, groundAt(wx, wz) + rad[k] * 0.8f, wz))
+        }
+        m.tube(pts, rad, 7, 1.6f, 0.8f)
+        // stub branches: short upward stubs where the crown broke off
+        val rnd = Random((x * 31f + z * 17f).toLong())
+        for (i in 0 until 3) {
+            val f = 0.35f + 0.45f * rnd.nextFloat()
+            val base = pts[(f * 5f).toInt()]
+            val dir = V3(-s * (rnd.nextFloat() - 0.5f), 1f, c * (rnd.nextFloat() - 0.5f)).norm()
+            val tip = base + dir * (0.7f + rnd.nextFloat() * 0.6f)
+            m.tube(listOf(base, base + dir * 0.4f, tip), floatArrayOf(0.09f, 0.05f, 0.012f), 5, 1f, 1f)
+        }
+        // upturned root plate at the butt end, leaning away from the trunk
+        val root = pts[0]
+        m.tube(
+            listOf(
+                root + V3(0f, -0.15f, 0f),
+                root + V3(-c * 0.3f, 0.45f, -s * 0.3f),
+                root + V3(-c * 0.5f, 0.9f, -s * 0.5f)
+            ),
+            floatArrayOf(0.8f, 0.55f, 0.12f), 7, 1f, 1f
+        )
+        return m
+    }
+
+    /** Returns (bark+branches, foliage). Unit size ~12 m tall.
+     *  @param lean extra metres of trunk-top offset (wind-leaning tree)
+     *  @param tall taller, thinner, no low branches
+     *  @param bushy more branches and a fuller, lower crown */
+    fun tree(seed: Int, dead: Boolean, lean: Float = 0f, tall: Boolean = false, bushy: Boolean = false): Pair<MeshData, MeshData> {
         val rnd = Random(seed.toLong())
         val bark = MeshData()
         val leaf = MeshData()
-        val h = 10f + rnd.nextFloat() * 3f
-        val r0 = 0.30f + rnd.nextFloat() * 0.12f
-        val bx = (rnd.nextFloat() - 0.5f) * 1.4f
-        val bz = (rnd.nextFloat() - 0.5f) * 1.4f
+        val h = if (tall) 12f + rnd.nextFloat() * 3f else 10f + rnd.nextFloat() * 3f
+        val r0 = if (tall) 0.24f + rnd.nextFloat() * 0.08f else 0.30f + rnd.nextFloat() * 0.12f
+        val bx = (rnd.nextFloat() - 0.5f) * (1.4f + lean)
+        val bz = (rnd.nextFloat() - 0.5f) * (1.4f + lean)
         val segs = 8
         val pts = ArrayList<V3>()
         val rad = FloatArray(segs + 1)
@@ -162,9 +218,10 @@ object Meshes {
             val i = f.toInt()
             return lerp(rad[i], rad[i + 1], f - i)
         }
-        val nb = if (dead) 20 else 14
+        val nb = if (dead) 20 else if (bushy) 18 else if (tall) 12 else 14
+        val snowTips = ArrayList<V3>()
         for (i in 0 until nb) {
-            val ty = 0.12f + 0.81f * rnd.nextFloat()
+            val ty = if (tall) 0.30f + 0.65f * rnd.nextFloat() else 0.12f + 0.81f * rnd.nextFloat()
             val base = trunkAt(ty)
             val az = rnd.nextFloat() * 6.2832f
             val el = 0.2f + 0.5f * rnd.nextFloat()
@@ -192,13 +249,18 @@ object Meshes {
                 leaf.cluster(bp[3], 1.9f + rnd.nextFloat() * 1.1f, rnd, 4)
                 leaf.cluster(bp[2], 1.5f + rnd.nextFloat() * 0.9f, rnd, 4)
                 leaf.cluster(bp[1], 1.1f + rnd.nextFloat() * 0.6f, rnd, 4)
+                // snow load: a small cluster on the tip of the highest branches,
+                // its up-facing quads catch the shader snow tint
+                if (ty > 0.6f && snowTips.size < 4) snowTips.add(bp[3])
             }
         }
         if (!dead) {
+            for (tip in snowTips) leaf.cluster(tip + V3(0f, 0.15f, 0f), 1.0f + rnd.nextFloat() * 0.3f, rnd, 3)
             // layered crown: two mid-crown clusters plus a bigger top one
-            leaf.cluster(trunkAt(0.55f) + V3(0f, 0.4f, 0f), 2.4f, rnd, 5)
-            leaf.cluster(trunkAt(0.75f) + V3(0f, 0.4f, 0f), 2.2f, rnd, 5)
-            leaf.cluster(pts[segs] + V3(0f, 0.5f, 0f), 3.1f, rnd, 5)
+            if (bushy) leaf.cluster(trunkAt(0.35f) + V3(0f, 0.3f, 0f), 2.0f, rnd, 4)
+            leaf.cluster(trunkAt(0.55f) + V3(0f, 0.4f, 0f), if (bushy) 2.8f else 2.4f, rnd, 5)
+            leaf.cluster(trunkAt(0.75f) + V3(0f, 0.4f, 0f), if (bushy) 2.6f else 2.2f, rnd, 5)
+            leaf.cluster(pts[segs] + V3(0f, 0.5f, 0f), if (bushy) 3.5f else 3.1f, rnd, 5)
         }
         return Pair(bark, leaf)
     }
