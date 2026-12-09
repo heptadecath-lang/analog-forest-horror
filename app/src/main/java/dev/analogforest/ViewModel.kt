@@ -10,7 +10,7 @@ package dev.analogforest
  * origin of camera space and the sun is rotated into camera space. The frame is rigid,
  * so distances, fog and lighting stay correct.
  *
- * Orientation is a guess until it is checked on a phone: GLB +y is the barrel, GLB +z is up.
+ * Orientation: GLB +z is the barrel, GLB +y is up (checked on the baked vertices, see placement).
  */
 object ViewModel {
     /** Gun length along the barrel, metres (9 mm pistol, about 0.20 m). */
@@ -20,25 +20,28 @@ object ViewModel {
     const val HOLD_Y = -0.22f
     const val HOLD_Z = -0.42f
 
+    // Checked on the baked vertices of glock17.glb: barrel = GLB +z (muzzle at high +z), top = GLB +y, width = GLB +x.
+    // An earlier guess (barrel +y, top +z) was wrong.
     /**
-     * Column-major placement, model space -> camera space. Scales the model so its length
-     * along GLB +y is [LENGTH_M], maps GLB +y to camera -z (forward) and GLB +z to camera +y (up),
-     * and puts the bounding-box centre at the hold point. A proper rotation with uniform scale.
+     * Column-major placement, model space -> camera space. Scales the model so its length along
+     * GLB +z is [LENGTH_M], maps GLB +z to camera -z (muzzle forward), GLB +y to camera +y (up)
+     * and GLB +x to camera -x, and puts the bounding-box centre at the hold point.
+     * A proper rotation (determinant s^3 > 0) with uniform scale.
      */
     fun placement(model: GlbModel): FloatArray {
         val b = GlbConvert.bounds(model)
-        val len = b[4] - b[1]
+        val len = b[5] - b[2]          // barrel length along GLB +z
         require(len > 1e-6f) { "gun has no length" }
         val s = LENGTH_M / len
         val cx = (b[0] + b[3]) / 2f
         val cy = (b[1] + b[4]) / 2f
         val cz = (b[2] + b[5]) / 2f
-        // M * centre = (s*cx, s*cz, -s*cy)
-        val tx = HOLD_X - s * cx
-        val ty = HOLD_Y - s * cz
-        val tz = HOLD_Z + s * cy
-        // columns: M e_x = (s,0,0), M e_y = (0,0,-s), M e_z = (0,s,0)
-        return floatArrayOf(s, 0f, 0f, 0f, 0f, 0f, -s, 0f, 0f, s, 0f, 0f, tx, ty, tz, 1f)
+        // M * centre = (-s*cx, s*cy, -s*cz)
+        val tx = HOLD_X + s * cx
+        val ty = HOLD_Y - s * cy
+        val tz = HOLD_Z + s * cz
+        // columns: M e_x = (-s,0,0), M e_y = (0,s,0), M e_z = (0,0,-s)
+        return floatArrayOf(-s, 0f, 0f, 0f, 0f, s, 0f, 0f, 0f, 0f, -s, 0f, tx, ty, tz, 1f)
     }
 
     /**
