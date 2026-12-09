@@ -16,12 +16,14 @@ layout(location=3) in vec4 aInst;
 layout(location=4) in vec2 aInst2;
 #endif
 uniform mat4 uVP;
+uniform mat4 uLightVP;
 uniform float uTime;
 uniform float uSway;
 out vec3 vWorld;
 out vec3 vNor;
 out vec2 vUv;
 out float vSeed;
+out vec4 vLS;
 void main(){
   vec3 p = aPos;
   vec3 n = aNor;
@@ -44,7 +46,22 @@ void main(){
   vNor = n;
   vUv = aUv;
   vSeed = seed;
+  // receiver position in sun space, pushed a few cm along the normal against acne
+  vLS = uLightVP * vec4(p + n * 0.04, 1.0);
   gl_Position = uVP * vec4(p, 1.0);
+}
+"""
+
+    /** Shadow pass: depth only. Leaves are alpha-tested so foliage casts broken shadows. */
+    val FS_SHADOW = FS_HEAD + """
+in vec2 vUv;
+uniform sampler2D uAlbA;
+out vec4 o;
+void main(){
+#ifdef MODE_FOLIAGE
+  if (texture(uAlbA, vUv).a < 0.5) discard;
+#endif
+  o = vec4(0.0);
 }
 """
 
@@ -64,7 +81,10 @@ in vec3 vWorld;
 in vec3 vNor;
 in vec2 vUv;
 in float vSeed;
+in vec4 vLS;
 layout(location=0) out vec4 outColor;
+uniform sampler2DShadow uShadow;
+uniform float uShadowTexel;   // 1 / shadow map size
 
 uniform sampler2D uAlbA;
 uniform sampler2D uNorA;
@@ -110,6 +130,20 @@ vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 tn){
   vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
   float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
   return normalize(mat3(T * invmax, B * invmax, N) * tn);
+}
+
+// sun visibility: 3x3 hardware-compare PCF, fully lit outside the shadow map
+float sunShadow(vec4 ls){
+  vec3 sp = ls.xyz / ls.w * 0.5 + 0.5;
+  if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z > 1.0) return 1.0;
+  float sum = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 o = vec2(float(x), float(y)) * uShadowTexel;
+      sum += texture(uShadow, vec3(sp.xy + o, sp.z - 0.0004));
+    }
+  }
+  return sum / 9.0;
 }
 
 void main(){
@@ -234,7 +268,7 @@ void main(){
   col *= ao;
   // direct sun: warm key light from uSunDir, the sky above is the cool fill
   float ndl = max(dot(N, uSunDir), 0.0);
-  col += albedo * uSunCol * ndl;
+  col += albedo * uSunCol * ndl * sunShadow(vLS);
   // cold bounce from the snow below: vertical surfaces pick up light
   // reflected off the snow.
   col += albedo * snowAmt * 0.06 * vec3(0.55, 0.58, 0.62) * (1.0 - abs(N.y));

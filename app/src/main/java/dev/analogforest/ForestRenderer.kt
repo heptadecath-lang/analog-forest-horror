@@ -41,6 +41,17 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var grassA = 0; private var grassN = 0; private var hasGrass = false
     private var leafTex = 0
 
+    // shadows: one 2048 depth map from the sun, following the camera
+    private val shadowRes = 2048
+    private var shadowFbo = 0
+    private var shadowDepth = 0
+    private val lightView = FloatArray(16)
+    private val lightProj = FloatArray(16)
+    private val lightVp = FloatArray(16)
+    private lateinit var pShadowTrunk: Prog
+    private lateinit var pShadowLeaf: Prog
+    private lateinit var pShadowSolid: Prog
+
     // targets
     private var sceneFbo: Fbo? = null
     private var overlay: Overlay? = null
@@ -73,11 +84,16 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pTrench = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_TRENCH 1")
         pSnow = Prog(Shaders.VS_SNOW, Shaders.FS_SNOW)
         pPost = Prog(Shaders.VS_FULL, Shaders.FS_POST)
+        pShadowTrunk = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1")
+        pShadowLeaf = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1\n#define MODE_FOLIAGE 1")
+        pShadowSolid = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "")
 
         for (p in listOf(pTerrain, pBark, pFoliage, pTrench)) {
             p.use()
             p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uAlbC", 5); p.i("uNorC", 6)
+            p.i("uShadow", 7)
         }
+        pShadowLeaf.use(); pShadowLeaf.i("uAlbA", 0)
         pPost.use(); pPost.i("uScene", 0); pPost.i("uDepth", 1); pPost.i("uOverlay", 3)
 
         terrain = GpuMesh(Meshes.terrain(w))
@@ -108,6 +124,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val b = Textures.pbr(ctx, "bark", 2); barkA = b.first; barkN = b.second
         leafTex = Textures.leaf()
         if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
+
+        makeShadowMap()
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
@@ -185,6 +203,47 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         return Fbo(f[0], color, depth, w, h)
     }
 
+    /** Depth-only 2048 texture with hardware compare, attached to a framebuffer with no colour buffer. */
+    private fun makeShadowMap() {
+        val t = IntArray(1)
+        GLES20.glGenTextures(1, t, 0)
+        shadowDepth = t[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, shadowDepth)
+        GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, shadowRes, shadowRes, 0,
+            GLES30.GL_DEPTH_COMPONENT, GLES20.GL_UNSIGNED_INT, null)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES30.GL_TEXTURE_COMPARE_MODE, GLES30.GL_COMPARE_REF_TO_TEXTURE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES30.GL_TEXTURE_COMPARE_FUNC, GLES20.GL_LEQUAL)
+        GLES20.glGenFramebuffers(1, t, 0)
+        shadowFbo = t[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadowFbo)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT, GLES20.GL_TEXTURE_2D, shadowDepth, 0)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+    }
+
+    /**
+     * Orthographic sun camera tight around the view: centred ~14 m ahead of the camera on the ground,
+     * snapped to whole texels so the shadows do not shimmer while the camera moves.
+     */
+    private fun computeLightMatrix() {
+        val half = 34f
+        val texel = 2f * half / shadowRes
+        val fx0 = game.ex + game.fx * 14f
+        val fz0 = game.ez + game.fz * 14f
+        val fy0 = game.world.groundAt(fx0, fz0)
+        Matrix.setLookAtM(lightView, 0, fx0 + 0f, fy0 + sunDirY * 80f, fz0 + sunDirZ * 80f, fx0, fy0, fz0, 0f, 1f, 0f)
+        // focus point in light view space (column-major: x = m0*x + m4*y + m8*z + m12)
+        val cx = lightView[0] * fx0 + lightView[4] * fy0 + lightView[8] * fz0 + lightView[12]
+        val cy = lightView[1] * fx0 + lightView[5] * fy0 + lightView[9] * fz0 + lightView[13]
+        lightView[12] += round(cx / texel) * texel - cx
+        lightView[13] += round(cy / texel) * texel - cy
+        Matrix.orthoM(lightProj, 0, -half, half, -half, half, 1f, 200f)
+        Matrix.multiplyMM(lightVp, 0, lightProj, 0, lightView, 0)
+    }
+
     private fun computeMatrices() {
         val fx = game.fx; val fy = game.fy; val fz = game.fz
         // right = f x worldUp, up = right x f (was up x f, which put the camera upside down: issue #7)
@@ -226,6 +285,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         // clear winter day: a warm low sun plus the blue sky as fill light
         p.f3("uSunDir", 0f, sunDirY, sunDirZ)
         p.f3("uSunCol", 0.85f, 0.79f, 0.68f)
+        p.mat("uLightVP", lightVp)
+        p.f("uShadowTexel", 1f / shadowRes)
         p.f("uAmbient", 0.18f)
         p.f("uSky", 0.22f)
         p.f("uWet", 0.0f)
@@ -241,9 +302,39 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         game.update(dt.coerceIn(0.001f, 0.05f))
         frame++
         computeMatrices()
+        computeLightMatrix()
         buildInstances()
 
         GLES20.glDisable(GLES20.GL_BLEND)
+
+        // ---- shadow pass: depth from the sun. Casters are the same culled instances the scene draws
+        // (trees and bushes near the camera), the trench and the fallen trees. Distant trees only receive.
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadowFbo)
+        GLES20.glViewport(0, 0, shadowRes, shadowRes)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+        GLES20.glDepthMask(true)
+        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        pShadowTrunk.use()
+        pShadowTrunk.mat("uVP", lightVp)
+        pShadowTrunk.f("uTime", game.time)
+        pShadowTrunk.f("uSway", 0.25f)
+        for (v in 0 until 5) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
+        pShadowLeaf.use()
+        pShadowLeaf.mat("uVP", lightVp)
+        pShadowLeaf.f("uTime", game.time)
+        tex(0, leafTex)
+        pShadowLeaf.f("uSway", 1.0f)
+        for (v in 0 until 5) leafMesh[v]?.drawInstanced(treeMain[v]!!)
+        pShadowLeaf.f("uSway", 0.5f)
+        bushMesh.drawInstanced(bushMain)
+        pShadowSolid.use()
+        pShadowSolid.mat("uVP", lightVp)
+        pShadowSolid.f("uTime", game.time)
+        pShadowSolid.f("uSway", 0f)
+        for (m in 0 until Trench.MATS) trenchMesh[m]?.draw()
+        fallenMesh.draw()
 
         // ---- scene pass ----
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
@@ -259,6 +350,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES20.glEnable(GLES20.GL_CULL_FACE)
         GLES20.glCullFace(GLES20.GL_BACK)
 
+        tex(7, shadowDepth)
         pTerrain.use()
         pTerrain.mat("uVP", vp)
         lightUniforms(pTerrain)
