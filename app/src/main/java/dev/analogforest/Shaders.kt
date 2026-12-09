@@ -293,6 +293,13 @@ uniform float uFisheye;
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
+// smooth value noise for the lens dirt mask (fixed to the glass, not the world)
+float vnz(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
 // bloom tap: soft knee, only the brightest snow and sky pixels pass
 vec3 bloomTap(vec3 c){
   vec3 v = c * uInvHdr;
@@ -339,7 +346,15 @@ void main(){
              + bloomTap(texture(uScene, uv + ny).rgb) + bloomTap(texture(uScene, uv - ny).rgb);
   vec3 bFar = bloomTap(texture(uScene, uv + fx).rgb) + bloomTap(texture(uScene, uv - fx).rgb)
             + bloomTap(texture(uScene, uv + fy).rgb) + bloomTap(texture(uScene, uv - fy).rgb);
-  sc += bNear * 0.025 + bFar * 0.02;
+  vec3 bloomSum = bNear * 0.025 + bFar * 0.02;
+  sc += bloomSum;
+  // lens dirt: dust and smudges on the glass. They catch light, so bright sources
+  // smear into the dirt, and the dirt itself dims the image a little.
+  vec2 dq = vUv * vec2(uAspect * 4.0, 4.0);
+  float dn = 0.6 * vnz(dq) + 0.4 * vnz(dq * 2.7 + 5.0);
+  float dirt = smoothstep(0.55, 0.8, dn);
+  sc += bloomSum * dirt * 1.6;
+  sc *= 1.0 - dirt * 0.04;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
