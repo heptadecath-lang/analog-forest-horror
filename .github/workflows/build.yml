@@ -56,6 +56,7 @@ jobs:
           fi
       - name: Publish diagnostics to ci-logs branch
         if: always()
+        continue-on-error: true
         run: |
           mkdir -p /tmp/diag
           { echo "commit: $GITHUB_SHA"; echo "--- textures ---"; cat tex.log 2>/dev/null; echo "--- apk ---"; ls -la app/build/outputs/apk/debug 2>/dev/null; echo "--- build errors ---"; grep -nE "^e: |error:|FAILED|What went wrong|Execution failed|Unresolved|AAPT|Exception|at dev\\.analogforest" build.log | head -80; echo "--- shaders ---"; grep -A6 FAIL shaders.log 2>/dev/null | head -60; echo "--- unit test failures ---"; cat app/build/test-results/testDebugUnitTest/*.xml 2>/dev/null | grep -A25 "<failure" | head -120; echo "--- tail ---"; tail -40 build.log; } > /tmp/diag/last-build.txt

@@ -61,7 +61,9 @@ class SoldierRigTest {
     @Test
     fun socketPointsAlongBarrel() {
         val r = SoldierRig()
-        r.update(dt, 0f, 0f, 0f, 0f, 2.1f, 0f)
+        r.aiming = true
+        var t = 0f
+        repeat(60) { t += dt; r.update(dt, t, 0f, 0f, 0f, 2.1f, 0f) }
         // X axis column of the socket matrix must point from the grip toward the foregrip
         val ax = r.socket[0]
         val ay = r.socket[1]
@@ -128,7 +130,9 @@ class SoldierRigTest {
         var phase = 0f
         var peak = 0f
         repeat(60) {
-            t += dt; phase += 0.3f
+            t += dt
+            // real gait rate: stepPhase advances speed*dt/STEP_LENGTH, as in Game.kt
+            phase += 2.1f * dt / SoldierRig.STEP_LENGTH
             r.update(dt, t, 0f, 0f, 2.1f, 2.1f, phase)
             peak = maxOf(peak, swing())
         }
