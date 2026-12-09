@@ -159,8 +159,22 @@ class SoldierRig {
         angle[J_KNEE_R] = REST_KNEE
     }
 
+    /** Body orientation and gait as seen by the skeleton; the bodycam takes these as its inputs. */
+    var bodyYaw = 0f; private set
+    var bodyPitch = 0f; private set
+    var speed = 0f; private set
+    var phase = 0f; private set
+
+    /**
+     * @param speed metres per second, @param maxSpeed used to normalise the gait amplitude,
+     * @param stepPhase increases by 1 per footstep (Game.kt).
+     */
     fun update(dt: Float, time: Float, bodyYaw: Float, bodyPitch: Float, speed: Float, maxSpeed: Float, stepPhase: Float) {
         if (dt <= 0f) return
+        this.bodyYaw = bodyYaw
+        this.bodyPitch = bodyPitch
+        this.speed = speed
+        this.phase = stepPhase
         solve()
     }
 

@@ -30,6 +30,7 @@ class Game {
     private var eyeSmooth = 0f
     private val rnd = java.util.Random(9)
     private val rig = BodycamRig()
+    private val soldier = SoldierRig()
 
     // camera output
     var ex = 0f; var ey = 0f; var ez = 0f
@@ -114,7 +115,9 @@ class Game {
         // camera feel: chest-mounted bodycam (issue #14)
         val ground = world.groundAt(px, pz) + CHEST
         eyeSmooth += (ground - eyeSmooth) * min(1f, dt * 10f)
-        rig.update(dt, time, yaw, pitch, speed, 2.1f, stepPhase)
+        // skeleton first: the chest bone is the camera base (issue soldier-rig)
+        soldier.update(dt, time, yaw, pitch, speed, 2.1f, stepPhase)
+        rig.update(dt, time, soldier.bodyYaw, soldier.bodyPitch, soldier.speed, 2.1f, soldier.phase)
         val yy = rig.outYaw
         val pp = rig.camPitch
         fx = cos(pp) * cos(yy)
@@ -123,9 +126,13 @@ class Game {
         val rx = -sin(yy)
         val rz = cos(yy)
         val hx = cos(yy); val hz = sin(yy)
-        ex = px + rx * rig.offRight + hx * rig.offFwd
+        // chest bone in world space: skeleton local (forward X, right Z) rotated by body yaw
+        val bx = cos(yaw); val bz = sin(yaw)
+        val chestWx = px + bx * soldier.chestX - bz * soldier.chestZ
+        val chestWz = pz + bz * soldier.chestX + bx * soldier.chestZ
+        ex = chestWx + rx * rig.offRight + hx * rig.offFwd
         ey = eyeSmooth + rig.offUp
-        ez = pz + rz * rig.offRight + hz * rig.offFwd
+        ez = chestWz + rz * rig.offRight + hz * rig.offFwd
         roll = rig.roll
         shakeAmount += (rig.yawRate * 0.02f - shakeAmount) * min(1f, dt * 8f)
 
