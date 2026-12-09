@@ -286,6 +286,13 @@ uniform float uFisheye;
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
+// bloom tap: soft knee, only the brightest snow and sky pixels pass
+vec3 bloomTap(vec3 c){
+  vec3 v = c * uInvHdr;
+  float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  return v * smoothstep(0.45, 1.0, l);
+}
+
 void main(){
   // bodycam fisheye: mild barrel, normalised so the corners stay on screen (issue #14)
   vec2 fc = vUv - 0.5;
@@ -315,13 +322,17 @@ void main(){
   float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
   vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
-  // cheap bloom, no extra pass: 4 wide taps, only the brightest snow/sky
-  // pixels bloom, so the dull day stays dull.
-  vec3 bl = texture(uScene, uv + vec2(px.x * 6.0, 0.0)).rgb + texture(uScene, uv - vec2(px.x * 6.0, 0.0)).rgb
-          + texture(uScene, uv + vec2(0.0, px.y * 6.0)).rgb + texture(uScene, uv - vec2(0.0, px.y * 6.0)).rgb;
-  bl *= 0.25 * uInvHdr;
-  float blLuma = dot(bl, vec3(0.2126, 0.7152, 0.0722));
-  sc += bl * smoothstep(0.55, 0.90, blLuma) * 0.10;
+  // cheap bloom, no extra pass: 8 taps on a near and a far ring, soft knee.
+  // Only the brightest snow and sky bloom, so the dull day stays dull.
+  vec2 nx = vec2(px.x * 6.0, 0.0);
+  vec2 ny = vec2(0.0, px.y * 6.0);
+  vec2 fx = vec2(px.x * 16.0, 0.0);
+  vec2 fy = vec2(0.0, px.y * 16.0);
+  vec3 bNear = bloomTap(texture(uScene, uv + nx).rgb) + bloomTap(texture(uScene, uv - nx).rgb)
+             + bloomTap(texture(uScene, uv + ny).rgb) + bloomTap(texture(uScene, uv - ny).rgb);
+  vec3 bFar = bloomTap(texture(uScene, uv + fx).rgb) + bloomTap(texture(uScene, uv - fx).rgb)
+            + bloomTap(texture(uScene, uv + fy).rgb) + bloomTap(texture(uScene, uv - fy).rgb);
+  sc += bNear * 0.025 + bFar * 0.02;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
