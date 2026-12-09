@@ -268,14 +268,17 @@ void main(){
   col *= ao;
   // direct sun: warm key light from uSunDir, the sky above is the cool fill
   float ndl = max(dot(N, uSunDir), 0.0);
-  col += albedo * uSunCol * ndl * sunShadow(vLS);
+  float sh = sunShadow(vLS);
+  col += albedo * uSunCol * ndl * sh;
+  // snow in the cast shadow goes cold blue: the blue sky fills it, the lit snow stays neutral white
+  col += albedo * snowAmt * (1.0 - sh) * max(N.y, 0.0) * vec3(0.30, 0.42, 0.62) * 0.10;
   // cold bounce from the snow below: vertical surfaces pick up light
   // reflected off the snow.
   col += albedo * snowAmt * 0.06 * vec3(0.55, 0.58, 0.62) * (1.0 - abs(N.y));
   // snow glint at grazing angles: sparkle from the snow crystals.
   vec3 R = reflect(-V, N);
   float glint = pow(max(dot(R, vec3(0.0, 1.0, 0.0)), 0.0), 24.0) * snowAmt;
-  col += glint * 0.06 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
+  col += glint * 0.10 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
   // sun glint on snow: each snow crystal is a tiny mirror; the rare few that line up with the sun flash.
   vec3 sunD = uSunDir;
   float facing = max(dot(R, sunD), 0.0);
@@ -423,10 +426,10 @@ void main(){
   float wy = w.y / w.w;
   float dens = uFog * (1.0 + 0.8 * exp(-0.6 * max(wy, 0.0)));
   float T = exp(-dens * dist);
-  vec3 haze = vec3(0.38, 0.40, 0.44);
+  vec3 haze = vec3(0.74, 0.82, 0.92);   // same pale horizon as the sky below
   vec3 col = mix(haze, sc, T);
   // overcast sky: bright haze at the horizon, darker cold zenith above
-  if (d >= 0.99999) col = mix(vec3(0.38, 0.40, 0.44), vec3(0.24, 0.27, 0.33), smoothstep(0.0, 0.75, uv.y));
+  if (d >= 0.99999) col = mix(vec3(0.74, 0.82, 0.92), vec3(0.30, 0.50, 0.86), smoothstep(0.0, 0.75, uv.y));
 
   col *= uExposure;
   // exposure breathing: the auto-exposure of a body camera drifts about 1% (uExposure is unchanged)

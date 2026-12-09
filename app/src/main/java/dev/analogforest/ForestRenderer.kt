@@ -68,7 +68,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var frame = 0
 
     // look constants
-    private val fogDensity = 0.008f
+    private val fogDensity = 0.0035f   // clear day: only the distant haze
 
     // sun: 38 degrees above the horizon, on the trench axis (+Z), so the light runs down the trench
     private val sunDirY = sin(38f * PI.toFloat() / 180f)
@@ -426,7 +426,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uTime", game.time)
         pPost.f("uFog", fogDensity * game.fogK)
         pPost.f("uInvHdr", 1f / hdrScale)
-        pPost.f("uExposure", 0.95f)
+        pPost.f("uExposure", 1.05f)
         pPost.f("uGlitch", game.glitch)
         pPost.f("uGlitchSeed", game.glitchSeed)
         pPost.f("uShake", game.shakeAmount.coerceIn(-1f, 1f))
