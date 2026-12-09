@@ -57,6 +57,12 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pModel: Prog
     private var glb: GlbRender? = null
     private var gun: GlbRender? = null
+    // per-frame matrices of the first-person pass (preallocated, no allocation in draw)
+    private val camBasis = FloatArray(6)
+    private val gunFrame = FloatArray(16)
+    private val gunVp = FloatArray(16)
+    private val gunLs = FloatArray(16)
+    private val gunSun = FloatArray(3)
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -88,8 +94,6 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         const val GUN_PATH = "effects/models/body/glock17.glb"
         /** Soldier height from the spec: 1.80 m, feet on the ground. */
         const val SOLDIER_HEIGHT = 1.80f
-        /** Placeholder model height for step 1 only; real view-space scale comes in step 2. */
-        const val GUN_PLACEHOLDER_M = 0.2f
     }
 
     // look constants
@@ -158,10 +162,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         glb = GlbRender.load(ctx, MODEL_PATH) { m ->
             GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
         }
-        // step 1: the pistol is parsed and uploaded here; placement and drawing come in step 2
-        gun = GlbRender.load(ctx, GUN_PATH) { m ->
-            GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), GUN_PLACEHOLDER_M, 0f)
-        }
+        // first-person pistol: placed in camera space once, drawn every frame (see ViewModel)
+        gun = GlbRender.load(ctx, GUN_PATH) { m -> ViewModel.placement(m) }
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
@@ -298,6 +300,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val fx = game.fx; val fy = game.fy; val fz = game.fz
         // right = f x worldUp, up = right x f (was up x f, which put the camera upside down: issue #7)
         val bs = CameraMath.basis(fx, fy, fz, game.roll)
+        bs.copyInto(camBasis)
         val ux2 = bs[3]; val uy2 = bs[4]; val uz2 = bs[5]
         Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez, game.ex + fx, game.ey + fy, game.ez + fz, ux2, uy2, uz2)
         Matrix.perspectiveM(proj, 0, 64f, screenW.toFloat() / screenH, 0.1f, 120f)
@@ -460,6 +463,20 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         lightUniforms(pModel)
         pModel.f("uSway", 0f)
         glb?.draw(pModel)
+
+        // first-person pistol: camera-space pass. uVP and uLightVP carry the camera frame,
+        // uCam is the eye at the origin, the sun is rotated into camera space.
+        gun?.let { g ->
+            ViewModel.frame(gunFrame, camBasis, game.fx, game.fy, game.fz, game.ex, game.ey, game.ez)
+            Matrix.multiplyMM(gunVp, 0, vp, 0, gunFrame, 0)
+            Matrix.multiplyMM(gunLs, 0, lightVp, 0, gunFrame, 0)
+            ViewModel.sunInCamera(gunSun, camBasis, game.fx, game.fy, game.fz, 0f, sunDirY, sunDirZ)
+            pModel.mat("uVP", gunVp)
+            pModel.mat("uLightVP", gunLs)
+            pModel.f3("uCam", 0f, 0f, 0f)
+            pModel.f3("uSunDir", gunSun[0], gunSun[1], gunSun[2])
+            g.draw(pModel)
+        }
 
         // falling snow
         GLES20.glEnable(GLES20.GL_BLEND)

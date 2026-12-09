@@ -1,0 +1,64 @@
+package dev.analogforest
+
+/**
+ * First-person pistol placement (Glock от первого лица, step 2). Pure math, no Android.
+ *
+ * The GLB is turned once, at load, into camera space: x right, y up, -z forward.
+ * Every frame the camera basis moves that space into the world ([frame]). The scene
+ * shader reads world-space vertices, so the gun pass gets its own matrices: the gun's
+ * uVP and uLightVP are the scene ones multiplied by the frame, uCam is the eye at the
+ * origin of camera space and the sun is rotated into camera space. The frame is rigid,
+ * so distances, fog and lighting stay correct.
+ *
+ * Orientation is a guess until it is checked on a phone: GLB +y is the barrel, GLB +z is up.
+ */
+object ViewModel {
+    /** Gun length along the barrel, metres (9 mm pistol, about 0.20 m). */
+    const val LENGTH_M = 0.20f
+    /** Grip centre in camera space, metres: right, up, forward. Right hand side, low. */
+    const val HOLD_X = 0.22f
+    const val HOLD_Y = -0.22f
+    const val HOLD_Z = -0.42f
+
+    /**
+     * Column-major placement, model space -> camera space. Scales the model so its length
+     * along GLB +y is [LENGTH_M], maps GLB +y to camera -z (forward) and GLB +z to camera +y (up),
+     * and puts the bounding-box centre at the hold point. A proper rotation with uniform scale.
+     */
+    fun placement(model: GlbModel): FloatArray {
+        val b = GlbConvert.bounds(model)
+        val len = b[4] - b[1]
+        require(len > 1e-6f) { "gun has no length" }
+        val s = LENGTH_M / len
+        val cx = (b[0] + b[3]) / 2f
+        val cy = (b[1] + b[4]) / 2f
+        val cz = (b[2] + b[5]) / 2f
+        // M * centre = (s*cx, s*cz, -s*cy)
+        val tx = HOLD_X - s * cx
+        val ty = HOLD_Y - s * cz
+        val tz = HOLD_Z + s * cy
+        // columns: M e_x = (s,0,0), M e_y = (0,0,-s), M e_z = (0,s,0)
+        return floatArrayOf(s, 0f, 0f, 0f, 0f, 0f, -s, 0f, 0f, s, 0f, 0f, tx, ty, tz, 1f)
+    }
+
+    /**
+     * Camera space -> world, column-major: right, up, back (= -forward) and eye position.
+     * [bs] is the output of [CameraMath.basis]: right in 0..2, up in 3..5.
+     */
+    fun frame(out: FloatArray, bs: FloatArray, fx: Float, fy: Float, fz: Float, ex: Float, ey: Float, ez: Float) {
+        out[0] = bs[0]; out[1] = bs[1]; out[2] = bs[2]; out[3] = 0f
+        out[4] = bs[3]; out[5] = bs[4]; out[6] = bs[5]; out[7] = 0f
+        out[8] = -fx; out[9] = -fy; out[10] = -fz; out[11] = 0f
+        out[12] = ex; out[13] = ey; out[14] = ez; out[15] = 1f
+    }
+
+    /**
+     * The sun direction (unit, towards the sun, world space) written in camera space,
+     * so the gun is lit by the same light as the world.
+     */
+    fun sunInCamera(out: FloatArray, bs: FloatArray, fx: Float, fy: Float, fz: Float, sx: Float, sy: Float, sz: Float) {
+        out[0] = bs[0] * sx + bs[1] * sy + bs[2] * sz
+        out[1] = bs[3] * sx + bs[4] * sy + bs[5] * sz
+        out[2] = -(fx * sx + fy * sy + fz * sz)
+    }
+}
