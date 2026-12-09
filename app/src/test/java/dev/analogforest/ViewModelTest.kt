@@ -26,4 +26,21 @@ class ViewModelTest {
         assertEquals(2f, m[12], 1e-6f)
         assertEquals(4f, m[14], 1e-6f)
     }
+
+    @Test
+    fun swayIsIdentityAtRest() {
+        val m = FloatArray(16)
+        ViewModel.swayMatrix(m, 0f, 0f, 0f, 0f, 0f)
+        val id = floatArrayOf(1f,0f,0f,0f, 0f,1f,0f,0f, 0f,0f,1f,0f, 0f,0f,0f,1f)
+        for (i in 0 until 16) assertEquals(id[i], m[i], 1e-6f)
+    }
+
+    @Test
+    fun runPoseDropsTheMuzzle() {
+        // a point 10 cm in front of the hold (towards the muzzle, -Z) must go down at a run
+        val m = FloatArray(16)
+        ViewModel.swayMatrix(m, -0.55f, 0f, 0f, 0f, 0f)
+        val y = m[4] * ViewModel.HOLD_X + m[5] * ViewModel.HOLD_Y + m[6] * (ViewModel.HOLD_Z - 0.1f) + m[13]
+        assert(y < ViewModel.HOLD_Y) { "muzzle should drop: y=$y" }
+    }
 }

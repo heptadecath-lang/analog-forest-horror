@@ -1,5 +1,7 @@
 package dev.analogforest
 
+import kotlin.math.*
+
 /**
  * First-person pistol placement (Glock от первого лица, step 2). Pure math, no Android.
  *
@@ -84,6 +86,24 @@ object ViewModel {
     }
 
     /**
+     * Column-major 4x4 for the gun's sway: rotation R = Rx * Ry about the hold point, then the offset.
+     * Rotation about the hold keeps the grip in place while the muzzle moves.
+     */
+    fun swayMatrix(out: FloatArray, rotX: Float, rotY: Float, offX: Float, offY: Float, offZ: Float) {
+        val cx = cos(rotX); val sx = sin(rotX); val cy = cos(rotY); val sy = sin(rotY)
+        val r00 = cy;  val r01 = 0f;  val r02 = sy
+        val r10 = sx * sy; val r11 = cx; val r12 = -sx * cy
+        val r20 = -cx * sy; val r21 = sx; val r22 = cx * cy
+        val tx = HOLD_X + offX - (r00 * HOLD_X + r01 * HOLD_Y + r02 * HOLD_Z)
+        val ty = HOLD_Y + offY - (r10 * HOLD_X + r11 * HOLD_Y + r12 * HOLD_Z)
+        val tz = HOLD_Z + offZ - (r20 * HOLD_X + r21 * HOLD_Y + r22 * HOLD_Z)
+        out[0] = r00; out[1] = r10; out[2] = r20; out[3] = 0f
+        out[4] = r01; out[5] = r11; out[6] = r21; out[7] = 0f
+        out[8] = r02; out[9] = r12; out[10] = r22; out[11] = 0f
+        out[12] = tx; out[13] = ty; out[14] = tz; out[15] = 1f
+    }
+
+    /**
      * The sun direction (unit, towards the sun, world space) written in camera space,
      * so the gun is lit by the same light as the world.
      */
@@ -91,5 +111,63 @@ object ViewModel {
         out[0] = bs[0] * sx + bs[1] * sy + bs[2] * sz
         out[1] = bs[3] * sx + bs[4] * sy + bs[5] * sz
         out[2] = -(fx * sx + fy * sy + fz * sz)
+    }
+}
+
+/**
+ * Weight of the pistol (step 3) and the run and cover poses (steps 4-5). Every part is a spring:
+ * the gun trails a turn of the head, dips on each footfall and comes back, breathes at rest and
+ * droops slightly when still; at a run it drops and swings out to the right; near a wall it is
+ * pulled in and down. Each output is smoothed by its spring, so nothing jumps.
+ */
+class WeaponSway {
+    private val yawS = Spring(5.5f, 0.75f)     // heavy gun lags the head
+    private val pitchS = Spring(5.5f, 0.75f)
+    private val sagS = Spring(6f, 0.45f)       // footfall dip, springs back
+    private val runS = Spring(2.6f, 1f)        // run blend, slow return when the run stops
+    private val coverS = Spring(6f, 0.9f)      // pulled in at walls
+
+    private var prevYaw = 0f
+    private var prevPitch = 0f
+    private var inited = false
+
+    /** Gun rotation about the hold point, radians, and offset in metres, camera space. */
+    var rotX = 0f; private set
+    var rotY = 0f; private set
+    var offX = 0f; private set
+    var offY = 0f; private set
+
+    /**
+     * @param yaw, pitch the look angles (rad), @param speed walking speed, @param maxSpeed for normalising,
+     * @param phase footstep phase, @param time seconds, @param cover 0 in the open, 1 pressed to a wall.
+     */
+    fun update(dt: Float, yaw: Float, pitch: Float, speed: Float, maxSpeed: Float, phase: Float, time: Float, cover: Float) {
+        if (dt <= 0f) return
+        if (!inited) { prevYaw = yaw; prevPitch = pitch; inited = true }
+        val yawRate = ((yaw - prevYaw) / dt).coerceIn(-8f, 8f)
+        val pitchRate = ((pitch - prevPitch) / dt).coerceIn(-8f, 8f)
+        prevYaw = yaw; prevPitch = pitch
+
+        val move = (speed / maxSpeed).coerceIn(0f, 1f)
+        val run = runS.step(((move - 0.7f) / 0.3f).coerceIn(0f, 1f), dt)
+        val boost = 1f + run                    // the weight shows more at a run
+
+        // lag behind the look: trails the turn, settles with a small overshoot
+        val lagY = yawS.step((-yawRate * 0.03f).coerceIn(-0.12f, 0.12f) * boost, dt)
+        val lagP = pitchS.step((-pitchRate * 0.03f).coerceIn(-0.10f, 0.10f) * boost, dt)
+        // footfall: each strike dips the gun, the spring brings it back
+        val s = sin(PI.toFloat() * phase)
+        val impact = (1f - abs(s)).pow(6)
+        val sag = sagS.step(-impact * 0.015f * move * boost, dt)
+        // breathing at rest, a slow droop when still
+        val rest = 1f - move
+        val breath = sin(time * 1.6f)
+        // cover: pulled in (left, towards the body) and down
+        val c = coverS.step(cover, dt)
+
+        rotY = lagY - 0.25f * run + 0.10f * c
+        rotX = lagP - 0.55f * run - 0.20f * c
+        offX = s * 0.012f * move * boost + 0.03f * run - 0.06f * c
+        offY = sag - 0.02f * run - 0.05f * c - 0.008f * rest + breath * 0.003f * (0.4f + 0.6f * rest)
     }
 }

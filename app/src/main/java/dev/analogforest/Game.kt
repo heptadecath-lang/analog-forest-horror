@@ -28,6 +28,9 @@ class Game {
     private var speed = 0f
     private var stepPhase = 0f
     private var eyeSmooth = 0f
+    /** Walking speed (m/s) and footstep phase, read by the first-person pistol. */
+    val moveSpeed: Float get() = speed
+    val movePhase: Float get() = stepPhase
     private val rnd = java.util.Random(9)
     private val rig = BodycamRig()
     private val soldier = SoldierRig()
