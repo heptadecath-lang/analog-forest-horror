@@ -155,6 +155,13 @@ class SoldierRig {
     private var lastYaw = 0f
     /** Forward lean of the torso, radians. Positive is forward. */
     var torsoTilt = 0f; private set
+    private var move = 0f
+    private var armSwingRad = 0f
+    private var breathPhase = 0f
+    private var breathY = 0f
+    /** Chest rise from breathing, metres. */
+    val breathing: Float get() = breathY
+
     /** Lateral lag of the hands (metres): arms trail a turn. */
     var armLag = 0f; private set
 
@@ -208,6 +215,21 @@ class SoldierRig {
         angle[J_NECK_YAW] = headYawS.step((-yawRate * 0.06f).coerceIn(radOf(-70f), radOf(70f)), dt)
         angle[J_NECK_PITCH] = headPitchS.step(bodyPitch.coerceIn(radOf(-40f), radOf(35f)), dt)
 
+        // gait: amplitude follows speed, phase follows footsteps (one step = 1.0 of stepPhase).
+        // s is +1 while the left leg swings forward; the right leg is the opposite.
+        move = (speed / maxSpeed).coerceIn(0f, 1f)
+        val s = sin(PI_F * stepPhase)
+        angle[J_HIP_L] = -radOf(28f) * s * move
+        angle[J_HIP_R] = radOf(28f) * s * move
+        angle[J_KNEE_L] = REST_KNEE + (radOf(55f) - REST_KNEE) * max(0f, s) * move
+        angle[J_KNEE_R] = REST_KNEE + (radOf(55f) - REST_KNEE) * max(0f, -s) * move
+        // arms counter-swing around the weapon pose: right with the left leg, left with the right leg
+        armSwingRad = radOf(8f) * s * move
+
+        // breathing: 1.5 Hz at rest, 2.6 Hz walking, as in the rig
+        breathPhase = (breathPhase + 2f * PI_F * (1.5f + 1.1f * move) * dt) % (2f * PI_F)
+        breathY = 0.004f * sin(breathPhase)
+
         solve()
     }
 
@@ -222,7 +244,7 @@ class SoldierRig {
         val tilt = torsoTilt
         val upX = sin(tilt)
         val upY = cos(tilt)
-        set(P_CHEST, PELVIS_X + L_TORSO * upX, Y_PELVIS + L_TORSO * upY, 0f)
+        set(P_CHEST, PELVIS_X + L_TORSO * upX, Y_PELVIS + L_TORSO * upY + breathY, 0f)
         val cx = pointX(P_CHEST)
         val cy = pointY(P_CHEST)
         set(P_NECK, cx + (Y_NECK - Y_CHEST) * upX, cy + (Y_NECK - Y_CHEST) * upY, 0f)
@@ -236,7 +258,7 @@ class SoldierRig {
 
         solveLeg(-PELVIS_WIDTH / 2f, P_HIP_L, P_KNEE_L, P_ANKLE_L, P_TOE_L, J_HIP_L, J_KNEE_L, J_ANKLE_L)
         solveLeg(PELVIS_WIDTH / 2f, P_HIP_R, P_KNEE_R, P_ANKLE_R, P_TOE_R, J_HIP_R, J_KNEE_R, J_ANKLE_R)
-        solveArms(0f)
+        solveArms(armSwingRad)
         solveSocket()
     }
 
