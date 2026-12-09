@@ -237,6 +237,13 @@ void main(){
   vec3 R = reflect(-V, N);
   float glint = pow(max(dot(R, vec3(0.0, 1.0, 0.0)), 0.0), 24.0) * snowAmt;
   col += glint * 0.06 * vec3(0.90, 0.95, 1.0) * (0.5 + 0.5 * vnoise(vWorld.xz * 7.0));
+  // sun glint on snow: low winter sun from the south-west (fixed direction, overcast day).
+  // Each snow crystal is a tiny mirror; the rare few that line up with the sun flash.
+  vec3 sunD = normalize(vec3(0.42, 0.36, -0.83));
+  float facing = max(dot(R, sunD), 0.0);
+  float crystal = hash21(floor(vWorld.xz * 140.0) + floor(vWorld.y * 40.0));
+  float flash = step(0.93, crystal) * pow(facing, 40.0);
+  col += flash * snowAmt * vec3(1.0, 0.98, 0.92) * 0.7;
   // broad cold sheen on snow at grazing view angles.
   float nvE = max(dot(N, V), 0.0);
   col += vec3(0.55, 0.60, 0.68) * pow(1.0 - nvE, 3.0) * 0.05 * (0.3 + snowAmt);
@@ -286,6 +293,20 @@ uniform float uFisheye;
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
+// smooth value noise for the lens dirt mask (fixed to the glass, not the world)
+float vnz(vec2 p){
+  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), f.x),
+             mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// bloom tap: soft knee, only the brightest snow and sky pixels pass
+vec3 bloomTap(vec3 c){
+  vec3 v = c * uInvHdr;
+  float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
+  return v * smoothstep(0.45, 1.0, l);
+}
+
 void main(){
   // bodycam fisheye: mild barrel, normalised so the corners stay on screen (issue #14)
   vec2 fc = vUv - 0.5;
@@ -315,13 +336,27 @@ void main(){
   float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
   vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
-  // cheap bloom, no extra pass: 4 wide taps, only the brightest snow/sky
-  // pixels bloom, so the dull day stays dull.
-  vec3 bl = texture(uScene, uv + vec2(px.x * 6.0, 0.0)).rgb + texture(uScene, uv - vec2(px.x * 6.0, 0.0)).rgb
-          + texture(uScene, uv + vec2(0.0, px.y * 6.0)).rgb + texture(uScene, uv - vec2(0.0, px.y * 6.0)).rgb;
-  bl *= 0.25 * uInvHdr;
-  float blLuma = dot(bl, vec3(0.2126, 0.7152, 0.0722));
-  sc += bl * smoothstep(0.55, 0.90, blLuma) * 0.10;
+  // cheap bloom, no extra pass: 8 taps on a near and a far ring, soft knee.
+  // Only the brightest snow and sky bloom, so the dull day stays dull.
+  vec2 nx = vec2(px.x * 6.0, 0.0);
+  vec2 ny = vec2(0.0, px.y * 6.0);
+  vec2 fx = vec2(px.x * 16.0, 0.0);
+  vec2 fy = vec2(0.0, px.y * 16.0);
+  vec3 bNear = bloomTap(texture(uScene, uv + nx).rgb) + bloomTap(texture(uScene, uv - nx).rgb)
+             + bloomTap(texture(uScene, uv + ny).rgb) + bloomTap(texture(uScene, uv - ny).rgb);
+  vec3 bFar = bloomTap(texture(uScene, uv + fx).rgb) + bloomTap(texture(uScene, uv - fx).rgb)
+            + bloomTap(texture(uScene, uv + fy).rgb) + bloomTap(texture(uScene, uv - fy).rgb);
+  vec3 bloomSum = bNear * 0.025 + bFar * 0.02;
+  sc += bloomSum;
+  // lens dirt: dust and smudges on the glass. They catch light, so bright sources
+  // smear into the dirt, and the dirt itself dims the image a little.
+  vec2 dq = vUv * vec2(uAspect * 4.0, 4.0);
+  float dn = 0.6 * vnz(dq) + 0.4 * vnz(dq * 2.7 + 5.0);
+  float dirt = smoothstep(0.55, 0.8, dn);
+  sc += bloomSum * dirt * 1.6;
+  sc *= 1.0 - dirt * 0.04;
+  // halation: bright light bleeds warm orange into the halo around it (sensor and glass)
+  sc += bloomSum * vec3(1.0, 0.45, 0.30) * 0.35;
 
   float d = texture(uDepth, uv).r;
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
@@ -345,18 +380,28 @@ void main(){
   // subtle motion blur on fast turns, driven by the Bodycam rig shake amount
   float mbK = clamp(abs(uShake) * 0.30, 0.0, 0.30);
   sc = mix(sc, texture(uScene, uv + vec2(px.x * 2.0 * uShake, px.y * 1.0 * uShake)).rgb * uInvHdr, mbK);
-  float T = exp(-uFog * dist);
-  vec3 col = sc * T;
+  // depth fog: distant geometry fades into the horizon haze, not into black.
+  // Thicker close to the ground (cold ground mist); uFog itself is the base density.
+  float wy = w.y / w.w;
+  float dens = uFog * (1.0 + 0.8 * exp(-0.6 * max(wy, 0.0)));
+  float T = exp(-dens * dist);
+  vec3 haze = vec3(0.38, 0.40, 0.44);
+  vec3 col = mix(haze, sc, T);
   // overcast sky: bright haze at the horizon, darker cold zenith above
   if (d >= 0.99999) col = mix(vec3(0.38, 0.40, 0.44), vec3(0.24, 0.27, 0.33), smoothstep(0.0, 0.75, uv.y));
 
   col *= uExposure;
+  // exposure breathing: the auto-exposure of a body camera drifts about 1% (uExposure is unchanged)
+  col *= 1.0 + 0.006 * sin(uTime * 2.3) + 0.004 * (hash12(vec2(floor(uTime * 6.0), 1.0)) - 0.5);
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   // UE5-like contrast: crush the blacks slightly, highlights stay unclipped
   col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, 0.78);
   col *= mix(vec3(0.92, 1.0, 1.08), vec3(1.06, 1.0, 0.92), smoothstep(0.0, 0.5, luma));
+  // filmic shoulder: highlights above 0.8 roll off softly instead of clipping flat
+  vec3 hiK = max(col - 0.8, vec3(0.0));
+  col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-hiK / 0.2));
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
 
   float fr = floor(uTime * 24.0);
@@ -373,7 +418,9 @@ void main(){
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
 
-  col *= 1.0 - smoothstep(0.45, 1.25, sqrt(r2)) * 0.55;   // soft lens vignette, corners only
+  // soft lens vignette, corners only; the corners also drift slightly cool
+  float vig = smoothstep(0.45, 1.25, sqrt(r2));
+  col *= (1.0 - vig * 0.55) * mix(vec3(1.0), vec3(0.97, 0.98, 1.02), vig);
   // very faint lens dirt, fixed to the lens (uses pre-fisheye vUv)
   col *= 0.98 + 0.02 * hash12(floor(vUv * vec2(18.0, 10.0)) + floor(uTime * 0.5));
 
