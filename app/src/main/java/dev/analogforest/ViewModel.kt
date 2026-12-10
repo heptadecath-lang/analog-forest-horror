@@ -1,5 +1,6 @@
 package dev.analogforest
 
+import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLES30
 import java.nio.ByteBuffer
@@ -13,12 +14,16 @@ import kotlin.math.*
  * between the feet). This file places that frame in the world with a model matrix, so the arms
  * follow the body yaw and the chest-mounted camera. Own shader, so Shaders.kt is untouched.
  * Only the arms (no torso, no head) are drawn: the chest would fill the lens.
+ *
+ * The pistol is the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh()
+ * stands in, so the viewmodel never disappears.
  */
-class ViewModel {
+class ViewModel(ctx: Context) {
 
     private val prog = Prog(VS, FS)
     private val arms = DynMesh()
-    private val pistol = GpuMesh(Pistol.mesh())
+    private val pistolGlb: GlbRender? = GlbRender.load(ctx, PISTOL_PATH, textures = false) { m -> pistolPlacement(m) }
+    private val pistolFallback: GpuMesh? = if (pistolGlb == null) GpuMesh(Pistol.mesh()) else null
     private val model = FloatArray(16)
 
     /** Draws the arms and the pistol. [vp] is the camera view-projection, [hdr] the scene HDR scale. */
@@ -48,7 +53,8 @@ class ViewModel {
         // pistol: placed by the right-hand socket (origin at the grip, +X along the barrel)
         prog.mat("uSocket", soldier.socket)
         prog.f3("uBase", 0.09f, 0.09f, 0.10f)
-        pistol.draw()
+        val glb = pistolGlb
+        if (glb != null) glb.drawGeometry() else pistolFallback?.draw()
     }
 
     /** Arms and hands as tubes, same radii as SoldierRig.buildMesh. */
@@ -66,12 +72,41 @@ class ViewModel {
     private fun pt(s: SoldierRig, p: Int) = V3(s.pointX(p), s.pointY(p), s.pointZ(p))
 
     companion object {
+        /** Packed into the APK from the repository's assets/ folder. */
+        const val PISTOL_PATH = "effects/models/weapons/9_mm_black_pistol.glb"
+        /** Muzzle-to-grip length of the pistol, metres (a full-size 9 mm is about 0.20 m). */
+        const val PISTOL_LENGTH = 0.20f
+
         private val IDENT = floatArrayOf(
             1f, 0f, 0f, 0f,
             0f, 1f, 0f, 0f,
             0f, 0f, 1f, 0f,
             0f, 0f, 0f, 1f
         )
+
+        /**
+         * Pistol model -> part frame (origin at the grip, +X along the barrel, +Y up, +Z to the right).
+         * Checked on the model itself: the barrel runs along model +Z (muzzle at high Z), the grip sits
+         * at the low-Z end and at the bottom, and model +X is the thickness of the gun.
+         * Mapping: part X = model Z, part Y = model Y, part Z = -model X, scaled to PISTOL_LENGTH.
+         * Column-major: column 0 = image of model X, column 1 = model Y, column 2 = model Z, column 3 = offset.
+         */
+        private fun pistolPlacement(m: GlbModel): FloatArray {
+            val b = GlbConvert.bounds(m)
+            val len = b[5] - b[2]
+            require(len > 1e-6f) { "pistol has no length" }
+            val s = PISTOL_LENGTH / len
+            // grip origin: centre across the thickness, a little above the bottom, near the rear end
+            val ox = (b[0] + b[3]) / 2f
+            val oy = b[1] + 0.6f * (b[4] - b[1])
+            val oz = b[2] + 0.12f * len
+            return floatArrayOf(
+                0f, 0f, -s, 0f,
+                0f, s, 0f, 0f,
+                s, 0f, 0f, 0f,
+                -s * oz, -s * oy, s * ox, 1f
+            )
+        }
 
         /**
          * Soldier frame -> world. Rotation about Y by the body yaw, origin on the ground at the feet.
