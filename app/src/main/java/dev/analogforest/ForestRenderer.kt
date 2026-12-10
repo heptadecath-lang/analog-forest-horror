@@ -56,6 +56,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private lateinit var pShadowSolid: Prog
     private lateinit var pModel: Prog
     private var glb: GlbRender? = null
+    /** First-person arms and pistol (bodycam view), built in onSurfaceCreated. */
+    private var viewModel: ViewModel? = null
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -93,6 +95,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     // sun: 38 degrees above the horizon, on the trench axis (+Z), so the light runs down the trench
     private val sunDirY = sin(38f * PI.toFloat() / 180f)
     private val sunDirZ = cos(38f * PI.toFloat() / 180f)
+    // same sun as lightUniforms(), as arrays for the viewmodel
+    private val sunVec = floatArrayOf(0f, sunDirY, sunDirZ)
+    private val sunColVec = floatArrayOf(0.85f, 0.79f, 0.68f)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         Textures.init()
@@ -153,6 +158,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         glb = GlbRender.load(ctx, MODEL_PATH) { m ->
             GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
         }
+        viewModel = ViewModel()
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
@@ -451,6 +457,14 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         lightUniforms(pModel)
         pModel.f("uSway", 0f)
         glb?.draw(pModel)
+
+        // first-person arms and pistol: the soldier skeleton placed at the player's feet, drawn in the
+        // same HDR scene so the post pass grades them with everything else. No shadow on the viewmodel.
+        viewModel?.draw(
+            game.soldier, game.soldier.bodyYaw,
+            game.px, game.world.groundAt(game.px, game.pz), game.pz,
+            vp, hdrScale, sunVec, sunColVec, 0.18f
+        )
 
         // falling snow
         GLES20.glEnable(GLES20.GL_BLEND)
