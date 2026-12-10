@@ -182,19 +182,18 @@ class ViewModel(ctx: Context) {
 
         /**
          * Rigged arms model -> soldier frame, debug placement. The model is in metres with forward along +Z
-         * (the gun bones Main/Slide sit at +Z), so the mapping is the same as the pistol's, at scale 1.
-         * The origin is put in front of the chest, at shoulder height; this is a first guess, to be
-         * corrected from a screenshot.
+         * (the gun bones Main/Slide sit at +Z), so the axes map as: part X = model Z, part Y = model Y,
+         * part Z = -model X, at scale 1. The offset puts the model's right hand (joint Hand_R, bind pose
+         * at model (-0.127, 0.018, 0.106)) on the right grip of SoldierRig in the aiming pose: 0.34 m
+         * ahead of the chest, 1.44 m high, on the centre line. Then the left hand sits about 0.2 m short
+         * of the foregrip, which is acceptable for a first check.
          */
         private fun rigDebugPlacement(m: GlbModel): FloatArray {
-            val ox = 0.25f    // forward of the chest
-            val oy = 1.40f    // shoulder height
-            val oz = 0f       // on the centre line
             return floatArrayOf(
                 0f, 0f, -1f, 0f,
                 0f, 1f, 0f, 0f,
                 1f, 0f, 0f, 0f,
-                -oz, -oy, ox, 1f
+                0.234f, 1.422f, -0.127f, 1f   // offset: part = axes(model) + this
             )
         }
 
