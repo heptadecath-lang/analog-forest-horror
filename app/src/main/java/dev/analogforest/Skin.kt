@@ -10,15 +10,17 @@ import kotlin.math.*
 /**
  * Arm skinning for the first-person view, built from the SWAT model (rocketbox.glb, m157-swat).
  *
- * The model has no skeleton, so the weights are computed from distance: each vertex is pulled by up
- * to four bones, and each bone is a segment between two joints in the model's rest pose. The bones
- * follow SoldierRig: a bone turns from its rest direction to the current one and moves with its
- * start joint. Only the arm vertices are kept, the rest of the body is not drawn in the viewmodel.
+ * The model has no skeleton, so each vertex is assigned to the nearest bone: a bone is a segment
+ * between two joints in the model's rest pose. The bones follow SoldierRig: a bone turns from its
+ * rest direction to the current one and moves with its start joint. Each vertex follows ONE bone
+ * (rigid skinning): blending several bones at a joint stretched the sleeves when the arms bend far
+ * in the aiming pose, so the seam at the joint is left as a plain crease instead.
+ * Only the arm vertices are kept, the rest of the body is not drawn in the viewmodel.
  * Units: metres, soldier frame (forward +X, right +Z, Y up).
  */
 object SkinRig {
     const val BONES = 10
-    /** Width of the falloff around each bone, metres. Smaller is sharper, larger is softer. */
+    /** Width of the falloff used to pick the nearest bone, metres. */
     const val SIGMA = 0.08f
     /**
      * Arms start this far out from the body's centre line (metres). Closer vertices belong to the torso:
@@ -66,27 +68,21 @@ object SkinRig {
 
     private fun v(x: Float, y: Float, z: Float) = floatArrayOf(x, y, z)
 
-    /** Fills [bi] with the four strongest bones at (x, y, z) and [bw] with their weights, summing to 1. */
+    /**
+     * Fills [bi] with the bone at (x, y, z) and [bw] with weights: the nearest bone takes all of it.
+     * The other slots stay empty so the shader's four-bone sum still works.
+     */
     fun weights(x: Float, y: Float, z: Float, bi: IntArray, bw: FloatArray) {
-        val w = FloatArray(BONES)
+        var best = 0
+        var bestD = Float.MAX_VALUE
         for (b in 0 until BONES) {
             val d = segDist(x, y, z, MODEL_A[b], MODEL_B[b])
-            w[b] = exp(-(d * d) / (2f * SIGMA * SIGMA))
+            if (d < bestD) { bestD = d; best = b }
         }
-        var total = 0f
-        for (k in 0 until 4) {
-            var best = 0
-            for (b in 1 until BONES) if (w[b] > w[best]) best = b
-            bi[k] = best
-            bw[k] = w[best]
-            total += w[best]
-            w[best] = -1f   // taken: the next pass skips it
-        }
-        if (total < 1e-20f) {
-            bw[0] = 1f; bw[1] = 0f; bw[2] = 0f; bw[3] = 0f
-        } else {
-            for (k in 0 until 4) bw[k] /= total
-        }
+        bi[0] = best; bw[0] = 1f
+        bi[1] = best; bw[1] = 0f
+        bi[2] = best; bw[2] = 0f
+        bi[3] = best; bw[3] = 0f
     }
 
     private fun segDist(x: Float, y: Float, z: Float, a: FloatArray, b: FloatArray): Float {
