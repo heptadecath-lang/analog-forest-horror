@@ -391,7 +391,7 @@ void main(){
   float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
   vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
-  // cheap bloom, no extra pass: 8 taps on a near and a far ring, soft knee.
+  // cheap bloom, no extra pass: 4 taps on a near ring and 4 on a far ring, soft knee.
   // Only the brightest snow and sky bloom, so the dull day stays dull.
   vec2 nx = vec2(px.x * 6.0, 0.0);
   vec2 ny = vec2(0.0, px.y * 6.0);
@@ -453,7 +453,9 @@ void main(){
   col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   col = mix(vec3(luma), col, 0.78);
-  col *= mix(vec3(0.92, 1.0, 1.08), vec3(1.06, 1.0, 0.92), smoothstep(0.0, 0.5, luma));
+  // split toning, bodycam / Unrecord-like: cold teal in the shadows, neutral-warm highlights
+  float hiT = smoothstep(0.35, 0.9, luma);
+  col *= mix(vec3(0.90, 1.00, 1.08), vec3(1.04, 1.01, 0.95), hiT);
   // filmic shoulder: highlights above 0.8 roll off softly instead of clipping flat
   vec3 hiK = max(col - 0.8, vec3(0.0));
   col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-hiK / 0.2));
