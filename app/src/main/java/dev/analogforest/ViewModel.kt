@@ -45,7 +45,7 @@ class ViewModel(ctx: Context) {
         prog.f("uHdr", hdr)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
 
-        // sleeves and gloves: dark, matte
+        // sleeves, gloves and fists: dark, matte
         prog.mat("uSocket", IDENT)
         prog.f3("uBase", 0.16f, 0.17f, 0.15f)
         arms.draw()
@@ -57,16 +57,21 @@ class ViewModel(ctx: Context) {
         if (glb != null) glb.drawGeometry() else pistolFallback?.draw()
     }
 
-    /** Arms and hands as tubes, same radii as SoldierRig.buildMesh. */
+    /** Arms, forearms and hands as tubes. Radii follow SoldierRig.buildMesh; the fists are thicker. */
     private fun buildArms(s: SoldierRig, md: MeshData) {
         arm(md, s, SoldierRig.P_SHOULDER_L, SoldierRig.P_ELBOW_L, SoldierRig.P_WRIST_L)
         arm(md, s, SoldierRig.P_SHOULDER_R, SoldierRig.P_ELBOW_R, SoldierRig.P_WRIST_R)
-        md.tube(listOf(pt(s, SoldierRig.P_WRIST_L), pt(s, SoldierRig.P_HAND_TIP_L)), floatArrayOf(0.03f, 0.025f), 6, 1f, 1f)
-        md.tube(listOf(pt(s, SoldierRig.P_WRIST_R), pt(s, SoldierRig.P_HAND_TIP_R)), floatArrayOf(0.03f, 0.025f), 6, 1f, 1f)
+        fist(md, s, SoldierRig.P_WRIST_L, SoldierRig.P_HAND_TIP_L)
+        fist(md, s, SoldierRig.P_WRIST_R, SoldierRig.P_HAND_TIP_R)
     }
 
     private fun arm(md: MeshData, s: SoldierRig, a: Int, b: Int, c: Int) {
         md.tube(listOf(pt(s, a), pt(s, b), pt(s, c)), floatArrayOf(0.05f, 0.04f, 0.035f), 6, 1f, 1f)
+    }
+
+    /** A fist closed on the grip or foregrip: a short, thick tube from the wrist along the hand. */
+    private fun fist(md: MeshData, s: SoldierRig, wrist: Int, tip: Int) {
+        md.tube(listOf(pt(s, wrist), pt(s, tip)), floatArrayOf(0.044f, 0.046f), 6, 1f, 1f)
     }
 
     private fun pt(s: SoldierRig, p: Int) = V3(s.pointX(p), s.pointY(p), s.pointZ(p))
