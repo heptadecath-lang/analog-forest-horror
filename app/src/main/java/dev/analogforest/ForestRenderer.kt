@@ -158,7 +158,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         glb = GlbRender.load(ctx, MODEL_PATH) { m ->
             GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
         }
-        viewModel = ViewModel()
+        viewModel = ViewModel(ctx)
 
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
