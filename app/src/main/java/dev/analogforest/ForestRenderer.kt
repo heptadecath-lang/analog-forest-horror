@@ -87,6 +87,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         const val MODEL_PATH = "effects/models/body/rocketbox.glb"
         /** Soldier height from the spec: 1.80 m, feet on the ground. */
         const val SOLDIER_HEIGHT = 1.80f
+        /** Vertical field of view, degrees. Wider than the first build, as on the Unrecord references. */
+        const val FOV_DEG = 80f
     }
 
     // look constants
@@ -297,7 +299,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val bs = CameraMath.basis(fx, fy, fz, game.roll)
         val ux2 = bs[3]; val uy2 = bs[4]; val uz2 = bs[5]
         Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez, game.ex + fx, game.ey + fy, game.ez + fz, ux2, uy2, uz2)
-        Matrix.perspectiveM(proj, 0, 64f, screenW.toFloat() / screenH, 0.1f, 120f)
+        Matrix.perspectiveM(proj, 0, FOV_DEG, screenW.toFloat() / screenH, 0.1f, 120f)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
         Matrix.invertM(invVp, 0, vp, 0)
     }
