@@ -3,6 +3,7 @@ package dev.analogforest
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLES30
+import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.*
@@ -13,15 +14,20 @@ import kotlin.math.*
  * The soldier skeleton is solved in its own frame (forward +X, right +Z, origin on the floor
  * between the feet). This file places that frame in the world with a model matrix, so the arms
  * follow the body yaw and the chest-mounted camera. Own shader, so Shaders.kt is untouched.
- * Only the arms (no torso, no head) are drawn: the chest would fill the lens.
+ * Only the arms are drawn (no torso, no head): the chest would fill the lens.
  *
- * The pistol is the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh()
- * stands in, so the viewmodel never disappears.
+ * Arms: the SWAT model's arms, skinned to SoldierRig (see Skin.kt). If that model cannot be loaded,
+ * the procedural arm tubes are drawn instead.
+ * Pistol: the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh() stands in.
  */
 class ViewModel(ctx: Context) {
 
     private val prog = Prog(VS, FS)
     private val arms = DynMesh()
+    private val skinned: SkinnedMesh? = loadSkin(ctx)
+    private val skinProg: Prog? = if (skinned != null) Prog(VS_SKIN, FS) else null
+    private val skinPose = SkinPose()
+    private val boneBuf = Array(SkinRig.BONES) { FloatArray(16) }
     private val pistolGlb: GlbRender? = GlbRender.load(ctx, PISTOL_PATH, textures = false) { m -> pistolPlacement(m) }
     private val pistolFallback: GpuMesh? = if (pistolGlb == null) GpuMesh(Pistol.mesh()) else null
     private val model = FloatArray(16)
@@ -32,32 +38,53 @@ class ViewModel(ctx: Context) {
         vp: FloatArray, hdr: Float, sunDir: FloatArray, sunCol: FloatArray, ambient: Float
     ) {
         modelMatrix(model, bodyYaw, ox, oy, oz)
-        val md = MeshData()
-        buildArms(soldier, md)
-        arms.update(md)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
 
+        val sk = skinned
+        val sp = skinProg
+        if (sk != null && sp != null) {
+            // skinned arms of the SWAT model: sleeves and gloves, dark and matte
+            skinPose.update(soldier)
+            for (i in 0 until SkinRig.BONES) System.arraycopy(skinPose.mats, i * 16, boneBuf[i], 0, 16)
+            sp.use()
+            sp.mat("uVP", vp)
+            sp.mat("uModel", model)
+            for (i in 0 until SkinRig.BONES) sp.mat("uBone[$i]", boneBuf[i])
+            lights(sp, sunDir, sunCol, ambient, hdr)
+            sp.f3("uBase", 0.16f, 0.17f, 0.15f)
+            sk.draw()
+        } else {
+            val md = MeshData()
+            buildArms(soldier, md)
+            arms.update(md)
+            prog.use()
+            prog.mat("uVP", vp)
+            prog.mat("uModel", model)
+            lights(prog, sunDir, sunCol, ambient, hdr)
+            prog.mat("uSocket", IDENT)
+            prog.f3("uBase", 0.16f, 0.17f, 0.15f)
+            arms.draw()
+        }
+
+        // pistol: placed by the right-hand socket (origin at the grip, +X along the barrel)
         prog.use()
         prog.mat("uVP", vp)
         prog.mat("uModel", model)
-        prog.f3("uSunDir", sunDir[0], sunDir[1], sunDir[2])
-        prog.f3("uSunCol", sunCol[0], sunCol[1], sunCol[2])
-        prog.f("uAmbient", ambient)
-        prog.f("uHdr", hdr)
-        GLES20.glDisable(GLES20.GL_CULL_FACE)
-
-        // sleeves, gloves and fists: dark, matte
-        prog.mat("uSocket", IDENT)
-        prog.f3("uBase", 0.16f, 0.17f, 0.15f)
-        arms.draw()
-
-        // pistol: placed by the right-hand socket (origin at the grip, +X along the barrel)
+        lights(prog, sunDir, sunCol, ambient, hdr)
         prog.mat("uSocket", soldier.socket)
         prog.f3("uBase", 0.09f, 0.09f, 0.10f)
         val glb = pistolGlb
         if (glb != null) glb.drawGeometry() else pistolFallback?.draw()
     }
 
-    /** Arms, forearms and hands as tubes. Radii follow SoldierRig.buildMesh; the fists are thicker. */
+    private fun lights(p: Prog, sunDir: FloatArray, sunCol: FloatArray, ambient: Float, hdr: Float) {
+        p.f3("uSunDir", sunDir[0], sunDir[1], sunDir[2])
+        p.f3("uSunCol", sunCol[0], sunCol[1], sunCol[2])
+        p.f("uAmbient", ambient)
+        p.f("uHdr", hdr)
+    }
+
+    /** Procedural arm tubes, used only when the SWAT model is not available. */
     private fun buildArms(s: SoldierRig, md: MeshData) {
         arm(md, s, SoldierRig.P_SHOULDER_L, SoldierRig.P_ELBOW_L, SoldierRig.P_WRIST_L)
         arm(md, s, SoldierRig.P_SHOULDER_R, SoldierRig.P_ELBOW_R, SoldierRig.P_WRIST_R)
@@ -76,9 +103,27 @@ class ViewModel(ctx: Context) {
 
     private fun pt(s: SoldierRig, p: Int) = V3(s.pointX(p), s.pointY(p), s.pointZ(p))
 
+    /** The SWAT model's arms, skinned. Null when the model cannot be read: the procedural arms take over. */
+    private fun loadSkin(ctx: Context): SkinnedMesh? = try {
+        val bytes = ctx.assets.open(SKIN_PATH).use { it.readBytes() }
+        val model = Glb.parse(bytes)
+        SkinBuild.build(GlbConvert.toChunks(model, SKIN_SCALE))
+    } catch (e: Exception) {
+        Log.e("ViewModel", "arm skin not loaded: ${e.message}")
+        null
+    }
+
     companion object {
         /** Packed into the APK from the repository's assets/ folder. */
         const val PISTOL_PATH = "effects/models/weapons/9_mm_black_pistol.glb"
+        /** The SWAT model: its geometry is in centimetres, so it is scaled to metres. */
+        const val SKIN_PATH = "effects/models/body/rocketbox.glb"
+        private val SKIN_SCALE = floatArrayOf(
+            0.01f, 0f, 0f, 0f,
+            0f, 0.01f, 0f, 0f,
+            0f, 0f, 0.01f, 0f,
+            0f, 0f, 0f, 1f
+        )
         /** Muzzle-to-grip length of the pistol, metres (a full-size 9 mm is about 0.20 m). */
         const val PISTOL_LENGTH = 0.20f
 
@@ -143,6 +188,32 @@ void main(){
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
   vNor = mat3(uModel) * (mat3(uSocket) * aNor);
+  gl_Position = uVP * wp;
+}
+"""
+
+        // skinned arms: each vertex follows up to four bones of the SoldierRig pose
+        private const val VS_SKIN = """
+#version 300 es
+precision highp float;
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNor;
+layout(location=2) in vec4 aJoint;
+layout(location=3) in vec4 aWeight;
+uniform mat4 uVP;
+uniform mat4 uModel;   // soldier frame -> world
+uniform mat4 uBone[10];
+out vec3 vWorld;
+out vec3 vNor;
+void main(){
+  mat4 sk = aWeight.x * uBone[int(aJoint.x)]
+          + aWeight.y * uBone[int(aJoint.y)]
+          + aWeight.z * uBone[int(aJoint.z)]
+          + aWeight.w * uBone[int(aJoint.w)];
+  vec4 lp = sk * vec4(aPos, 1.0);
+  vec4 wp = uModel * lp;
+  vWorld = wp.xyz;
+  vNor = mat3(uModel) * (mat3(sk) * aNor);
   gl_Position = uVP * wp;
 }
 """
