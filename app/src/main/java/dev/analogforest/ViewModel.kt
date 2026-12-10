@@ -24,7 +24,9 @@ class ViewModel(ctx: Context) {
 
     /** Debug: draw the rigged FPS arms (bind pose, no animation) instead of the procedural arms. */
     private val rigDebug: GlbRender? =
-        if (RIG_DEBUG) GlbRender.load(ctx, RIG_PATH, textures = false) { m -> rigDebugPlacement(m) } else null
+        if (RIG_DEBUG) GlbRender.load(ctx, RIG_PATH, textures = true, keep = { it != RIG_GUN_MESH }) { m ->
+            rigDebugPlacement(m)
+        } else null
 
     /** Off: the SWAT model's arms are stretched (no joints). Set to true only with a rigged arm model. */
     private val useSwatArms = false
@@ -58,7 +60,8 @@ class ViewModel(ctx: Context) {
             lights(prog, sunDir, sunCol, ambient, hdr)
             prog.mat("uSocket", IDENT)
             prog.f3("uBase", 0.35f, 0.35f, 0.36f)
-            rig.drawGeometry()
+            rig.draw(prog)
+            prog.f("uHasTex", 0f)
         } else if (sk != null && sp != null) {
             skinPose.update(soldier)
             for (i in 0 until SkinRig.BONES) System.arraycopy(skinPose.mats, i * 16, boneBuf[i], 0, 16)
@@ -140,6 +143,8 @@ class ViewModel(ctx: Context) {
         const val RIG_PATH = "effects/models/body/fps_animations_fn_502_tactical.glb"
         /** Debug: show the rigged arms in bind pose instead of the procedural arms, to check their placement. */
         const val RIG_DEBUG = true
+        /** Mesh of the FN 502 that ships in the rig file. Not ours: the Glock is held instead. */
+        const val RIG_GUN_MESH = "502_1_low.001_gun_0"
         private val SKIN_SCALE = floatArrayOf(
             0.01f, 0f, 0f, 0f,
             0f, 0.01f, 0f, 0f,
@@ -222,11 +227,13 @@ uniform mat4 uModel;   // soldier frame -> world
 uniform mat4 uSocket;  // part frame -> soldier frame (identity for the arms)
 out vec3 vWorld;
 out vec3 vNor;
+out vec2 vUv;
 void main(){
   vec4 lp = uSocket * vec4(aPos, 1.0);
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
   vNor = mat3(uModel) * (mat3(uSocket) * aNor);
+  vUv = aUv;
   gl_Position = uVP * wp;
 }
 """
@@ -263,7 +270,11 @@ void main(){
 precision highp float;
 in vec3 vWorld;
 in vec3 vNor;
-uniform vec3 uBase;
+in vec2 vUv;
+uniform vec3 uBase;        // flat colour of procedural parts
+uniform vec3 uBaseColor;   // GLB chunk colour factor (rig arms)
+uniform float uHasTex;     // 1 when the GLB texture is bound on unit 0
+uniform sampler2D uTex;
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
 uniform float uAmbient;
@@ -273,7 +284,8 @@ void main(){
   vec3 N = normalize(vNor);
   float ndl = max(dot(N, uSunDir), 0.0);
   vec3 sky = mix(vec3(0.74, 0.82, 0.92), vec3(0.30, 0.50, 0.86), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 col = uBase * (uAmbient * sky + uSunCol * ndl);
+  vec3 base = uHasTex > 0.5 ? texture(uTex, vUv).rgb * uBaseColor : uBase;
+  vec3 col = base * (uAmbient * sky + uSunCol * ndl);
   o = vec4(col * uHdr, 1.0);
 }
 """

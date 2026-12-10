@@ -32,7 +32,8 @@ object Glb {
     private const val CHUNK_JSON = 0x4E4F534A       // "JSON"
     private const val CHUNK_BIN = 0x004E4942        // "BIN\0"
 
-    fun parse(data: ByteArray): GlbModel {
+    /** [keepMesh] gets each mesh's name; meshes it rejects are not loaded (e.g. a weapon that is not ours). */
+    fun parse(data: ByteArray, keepMesh: (String?) -> Boolean = { true }): GlbModel {
         require(data.size >= 20) { "GLB too short: ${data.size} bytes" }
         val hdr = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         require(hdr.getInt(0) == MAGIC) { "not a GLB file: bad magic" }
@@ -58,12 +59,12 @@ object Glb {
         val text = json ?: throw IllegalArgumentException("GLB has no JSON chunk")
         @Suppress("UNCHECKED_CAST")
         val root = Json.parse(text) as? Map<String, Any?> ?: throw IllegalArgumentException("GLB JSON is not an object")
-        return Builder(root, bin).build()
+        return Builder(root, bin, keepMesh).build()
     }
 
     private val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
 
-    private class Builder(private val g: Map<String, Any?>, private val bin: ByteArray) {
+    private class Builder(private val g: Map<String, Any?>, private val bin: ByteArray, private val keepMesh: (String?) -> Boolean) {
         private val bb: ByteBuffer = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
         private val accessors = objs("accessors")
         private val views = objs("bufferViews")
@@ -201,7 +202,7 @@ object Glb {
                 val node = nodes[ni]
                 val world = mul4(parent, localMatrix(node))
                 val mi = int(node, "mesh", -1)
-                if (mi >= 0) {
+                if (mi >= 0 && keepMesh(meshes[mi]["name"] as? String)) {
                     val prims = meshes[mi]["primitives"] as? List<*> ?: emptyList<Any?>()
                     for (p in prims) {
                         @Suppress("UNCHECKED_CAST")
@@ -239,15 +240,22 @@ object Glb {
 
             val mat = (p["material"] as? Number)?.toInt()?.let { materials.getOrNull(it) }
             val pbr = mat?.get("pbrMetallicRoughness") as? Map<*, *>
+            // KHR_materials_pbrSpecularGlossiness (used by some FPS packs): diffuse colour and texture
+            val spec = (mat?.get("extensions") as? Map<*, *>)?.get("KHR_materials_pbrSpecularGlossiness") as? Map<*, *>
             val factor = (pbr?.get("baseColorFactor") as? List<*>)?.map { (it as Number).toFloat() }
             val color = if (factor != null && factor.size == 4) factor.toFloatArray() else floatArrayOf(1f, 1f, 1f, 1f)
             val tex = (pbr?.get("baseColorTexture") as? Map<*, *>)?.get("index") as? Number
-            val image = tex?.let { textures.getOrNull(it.toInt()) }?.let { int(it, "source", -1) } ?: -1
+            val image0 = tex?.let { textures.getOrNull(it.toInt()) }?.let { int(it, "source", -1) } ?: -1
+            val specTex = (spec?.get("diffuseTexture") as? Map<*, *>)?.get("index") as? Number
+            val specImage = specTex?.let { textures.getOrNull(it.toInt()) }?.let { int(it, "source", -1) } ?: -1
+            val image = if (image0 >= 0) image0 else specImage
+            val specFactor = (spec?.get("diffuseFactor") as? List<*>)?.map { (it as Number).toFloat() }
+            val color2 = if (pbr == null && specFactor != null && specFactor.size == 4) specFactor.toFloatArray() else color
 
             val wp = FloatArray(n * 3)
             for (i in 0 until n) transformPoint(world, pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wp, i * 3)
             val wn = if (nor != null && nor.size == n * 3) transformNormals(world, nor) else generateNormals(wp, idx)
-            out.add(GlbPrimitive(wp, wn, uv, idx, color, image))
+            out.add(GlbPrimitive(wp, wn, uv, idx, color2, image))
         }
 
         private fun transformPoint(m: FloatArray, x: Float, y: Float, z: Float, o: FloatArray, at: Int) {
