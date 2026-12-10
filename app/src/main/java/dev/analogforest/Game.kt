@@ -53,7 +53,7 @@ class Game {
     private val cal = Calendar.getInstance()
 
     init {
-        eyeSmooth = world.groundAt(px, pz) + CHEST
+        eyeSmooth = world.groundAt(px, pz) + EYE
         rig.reset(yaw, pitch)
         // low-ready with the pistol: right hand on the grip, left hand under it, elbows in
         soldier.aiming = true
@@ -115,10 +115,10 @@ class Game {
             if (floor(stepPhase).toInt() != prev) audio.step(speed / 2.1f)
         }
 
-        // camera feel: chest-mounted bodycam (issue #14)
-        val ground = world.groundAt(px, pz) + CHEST
+        // camera feel: head-mounted camera, GoPro style (issue #14)
+        val ground = world.groundAt(px, pz) + EYE
         eyeSmooth += (ground - eyeSmooth) * min(1f, dt * 10f)
-        // skeleton first: the chest bone is the camera base (issue soldier-rig)
+        // skeleton first: the head is the camera base (the head yaw and pitch follow the neck)
         soldier.update(dt, time, yaw, pitch, speed, 2.1f, stepPhase)
         rig.update(dt, time, soldier.bodyYaw, soldier.bodyPitch, soldier.speed, 2.1f, soldier.phase)
         val yy = rig.outYaw
@@ -129,13 +129,15 @@ class Game {
         val rx = -sin(yy)
         val rz = cos(yy)
         val hx = cos(yy); val hz = sin(yy)
-        // chest bone in world space: skeleton local (forward X, right Z) rotated by body yaw
+        // eye joint in world space: skeleton local (forward X, right Z) rotated by body yaw
         val bx = cos(yaw); val bz = sin(yaw)
-        val chestWx = px + bx * soldier.chestX - bz * soldier.chestZ
-        val chestWz = pz + bz * soldier.chestX + bx * soldier.chestZ
-        ex = chestWx + rx * rig.offRight + hx * rig.offFwd
+        val eyeLx = soldier.pointX(SoldierRig.P_EYE)
+        val eyeLz = soldier.pointZ(SoldierRig.P_EYE)
+        val headWx = px + bx * eyeLx - bz * eyeLz
+        val headWz = pz + bz * eyeLx + bx * eyeLz
+        ex = headWx + rx * rig.offRight + hx * rig.offFwd
         ey = eyeSmooth + rig.offUp
-        ez = chestWz + rz * rig.offRight + hz * rig.offFwd
+        ez = headWz + rz * rig.offRight + hz * rig.offFwd
         roll = rig.roll
         shakeAmount += (rig.yawRate * 0.02f - shakeAmount) * min(1f, dt * 8f)
 
@@ -143,8 +145,10 @@ class Game {
     }
 
     companion object {
-        /** Bodycam sits on the chest, below eye level. */
+        /** Old bodycam height on the chest, kept for reference. */
         const val CHEST = 1.42f
+        /** Camera height above the ground: the head-mounted camera sits at eye level. */
+        const val EYE = 1.66f
     }
 
     private fun collide() {
