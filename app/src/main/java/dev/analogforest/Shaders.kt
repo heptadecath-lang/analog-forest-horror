@@ -134,19 +134,19 @@ vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 tn){
   return normalize(mat3(T * invmax, B * invmax, N) * tn);
 }
 
-// sun visibility: 3x3 hardware-compare PCF, fully lit outside the shadow map
+// sun visibility: 4 taps on a 2x2 bilinear hardware-compare footprint (about 55% fewer
+// texture reads than the old 3x3 loop), fully lit outside the shadow map
 float sunShadow(vec4 ls){
   vec3 sp = ls.xyz / ls.w * 0.5 + 0.5;
   if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z > 1.0) return 1.0;
-  float sum = 0.0;
-  for (int y = -1; y <= 1; y++) {
-    for (int x = -1; x <= 1; x++) {
-      // 1.5 texel radius: soft penumbra edges without losing the shape of the shadow
-      vec2 o = vec2(float(x), float(y)) * uShadowTexel * 1.5;
-      sum += texture(uShadow, vec3(sp.xy + o, sp.z - 0.0004));
-    }
-  }
-  return sum / 9.0;
+  // 1.5 texel radius: soft penumbra edges without losing the shape of the shadow
+  vec2 o = uShadowTexel * 1.5;
+  float z = sp.z - 0.0004;
+  float sum = texture(uShadow, vec3(sp.xy + vec2(-o.x, -o.y), z));
+  sum += texture(uShadow, vec3(sp.xy + vec2( o.x, -o.y), z));
+  sum += texture(uShadow, vec3(sp.xy + vec2(-o.x,  o.y), z));
+  sum += texture(uShadow, vec3(sp.xy + vec2( o.x,  o.y), z));
+  return sum * 0.25;
 }
 
 void main(){
