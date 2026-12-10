@@ -28,22 +28,41 @@ class GlbRender private constructor(
         }
     }
 
+    /**
+     * Flat pass for a program without textures (the first-person viewmodel). Sets only the base colour.
+     * Chunks that were textured in the file have no factor of their own, so they get a steel tone
+     * instead of the white that a missing factor would give; the viewmodel shader makes them metal.
+     */
+    fun drawFlat(p: Prog) {
+        for (i in chunks.indices) {
+            val c = chunks[i]
+            if (c.image >= 0) p.f3("uBaseColor", TEXTURED_FALLBACK, TEXTURED_FALLBACK, TEXTURED_FALLBACK + 0.02f)
+            else p.f3("uBaseColor", c.color[0], c.color[1], c.color[2])
+            meshes[i].draw()
+        }
+    }
+
     /** Geometry only, for the shadow pass (the program already holds the light matrix). */
     fun drawGeometry() {
         for (m in meshes) m.draw()
     }
 
     companion object {
+        /** Base colour for textured chunks in the flat pass: a cool steel tone, read as metal by the shader. */
+        const val TEXTURED_FALLBACK = 0.32f
+
         /**
          * Loads and uploads the model. Returns null and logs when the asset cannot be read or parsed,
          * so a broken model never stops the game.
+         * @param textures false skips decoding the embedded images (keeps memory down for small props
+         * drawn with [drawFlat]).
          */
-        fun load(ctx: Context, path: String, place: (GlbModel) -> FloatArray): GlbRender? = try {
+        fun load(ctx: Context, path: String, textures: Boolean = true, place: (GlbModel) -> FloatArray): GlbRender? = try {
             val bytes = ctx.assets.open(path).use { it.readBytes() }
             val model = Glb.parse(bytes)
             val chunks = GlbConvert.toChunks(model, place(model))
             val tex = IntArray(model.images.size) { i ->
-                if (model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
+                if (!textures || model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
             }
             GlbRender(chunks, chunks.map { GpuMesh(it.md) }, tex)
         } catch (e: Exception) {
