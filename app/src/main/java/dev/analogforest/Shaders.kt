@@ -140,7 +140,7 @@ float sunShadow(vec4 ls){
   vec3 sp = ls.xyz / ls.w * 0.5 + 0.5;
   if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z > 1.0) return 1.0;
   // 1.5 texel radius: soft penumbra edges without losing the shape of the shadow
-  vec2 o = uShadowTexel * 1.5;
+  vec2 o = vec2(uShadowTexel * 1.5);
   float z = sp.z - 0.0004;
   float sum = texture(uShadow, vec3(sp.xy + vec2(-o.x, -o.y), z));
   sum += texture(uShadow, vec3(sp.xy + vec2( o.x, -o.y), z));
