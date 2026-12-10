@@ -16,15 +16,18 @@ import kotlin.math.*
  * follow the body yaw and the chest-mounted camera. Own shader, so Shaders.kt is untouched.
  * Only the arms are drawn (no torso, no head): the chest would fill the lens.
  *
- * Arms: the SWAT model's arms, skinned to SoldierRig (see Skin.kt). If that model cannot be loaded,
- * the procedural arm tubes are drawn instead.
+ * Arms: procedural tubes that follow SoldierRig. The SWAT model's arms (Skin.kt) are kept in the
+ * code but switched off: the model has no joints, and the skinned sleeves stretched at the elbows.
  * Pistol: the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh() stands in.
  */
 class ViewModel(ctx: Context) {
 
+    /** Off: the SWAT model's arms are stretched (no joints). Set to true only with a rigged arm model. */
+    private val useSwatArms = false
+
     private val prog = Prog(VS, FS)
     private val arms = DynMesh()
-    private val skinned: SkinnedMesh? = loadSkin(ctx)
+    private val skinned: SkinnedMesh? = if (useSwatArms) loadSkin(ctx) else null
     private val skinProg: Prog? = if (skinned != null) Prog(VS_SKIN, FS) else null
     private val skinPose = SkinPose()
     private val boneBuf = Array(SkinRig.BONES) { FloatArray(16) }
@@ -43,7 +46,6 @@ class ViewModel(ctx: Context) {
         val sk = skinned
         val sp = skinProg
         if (sk != null && sp != null) {
-            // skinned arms of the SWAT model: sleeves and gloves, dark and matte
             skinPose.update(soldier)
             for (i in 0 until SkinRig.BONES) System.arraycopy(skinPose.mats, i * 16, boneBuf[i], 0, 16)
             sp.use()
@@ -84,21 +86,23 @@ class ViewModel(ctx: Context) {
         p.f("uHdr", hdr)
     }
 
-    /** Procedural arm tubes, used only when the SWAT model is not available. */
+    /**
+     * Procedural arms: each arm is one tapered tube from the shoulder through the elbow to the wrist,
+     * so the elbow bends with the rig and nothing stretches. Radii are a soldier's sleeve:
+     * thick at the shoulder, thinner at the wrist. The fists are closed on the grip and the foregrip.
+     */
     private fun buildArms(s: SoldierRig, md: MeshData) {
-        arm(md, s, SoldierRig.P_SHOULDER_L, SoldierRig.P_ELBOW_L, SoldierRig.P_WRIST_L)
-        arm(md, s, SoldierRig.P_SHOULDER_R, SoldierRig.P_ELBOW_R, SoldierRig.P_WRIST_R)
+        md.tube(listOf(pt(s, SoldierRig.P_SHOULDER_L), pt(s, SoldierRig.P_ELBOW_L), pt(s, SoldierRig.P_WRIST_L)),
+            floatArrayOf(0.054f, 0.043f, 0.036f), 8, 1f, 1f)
+        md.tube(listOf(pt(s, SoldierRig.P_SHOULDER_R), pt(s, SoldierRig.P_ELBOW_R), pt(s, SoldierRig.P_WRIST_R)),
+            floatArrayOf(0.054f, 0.043f, 0.036f), 8, 1f, 1f)
         fist(md, s, SoldierRig.P_WRIST_L, SoldierRig.P_HAND_TIP_L)
         fist(md, s, SoldierRig.P_WRIST_R, SoldierRig.P_HAND_TIP_R)
     }
 
-    private fun arm(md: MeshData, s: SoldierRig, a: Int, b: Int, c: Int) {
-        md.tube(listOf(pt(s, a), pt(s, b), pt(s, c)), floatArrayOf(0.05f, 0.04f, 0.035f), 6, 1f, 1f)
-    }
-
     /** A fist closed on the grip or foregrip: a short, thick tube from the wrist along the hand. */
     private fun fist(md: MeshData, s: SoldierRig, wrist: Int, tip: Int) {
-        md.tube(listOf(pt(s, wrist), pt(s, tip)), floatArrayOf(0.044f, 0.046f), 6, 1f, 1f)
+        md.tube(listOf(pt(s, wrist), pt(s, tip)), floatArrayOf(0.042f, 0.046f), 8, 1f, 1f)
     }
 
     private fun pt(s: SoldierRig, p: Int) = V3(s.pointX(p), s.pointY(p), s.pointZ(p))
@@ -192,7 +196,7 @@ void main(){
 }
 """
 
-        // skinned arms: each vertex follows up to four bones of the SoldierRig pose
+        // skinned arms (currently off, see useSwatArms): each vertex follows up to four bones of the SoldierRig pose
         private const val VS_SKIN = """
 #version 300 es
 precision highp float;
