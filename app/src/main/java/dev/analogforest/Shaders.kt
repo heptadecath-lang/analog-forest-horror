@@ -504,10 +504,11 @@ void main(){
   float ba = (ov.r > ov.g * 2.5 + 0.05) ? uBlink : 1.0;
   col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
 
-  // circular lens mask: the picture is an oval inside the frame, the corners are black (Unrecord-style)
+  // circular lens mask: the picture is an oval inside the frame. Outside it the image is not cut to
+  // black but dimmed to about a third, so the edge reads as a translucent lens rim.
   float ell = length(vec2((vUv.x - 0.5) * 1.9, (vUv.y - 0.5) * 2.0));
-  float lens = 1.0 - smoothstep(0.98, 1.02, ell);
-  col *= lens;
+  float lens = 1.0 - smoothstep(0.96, 1.04, ell);
+  col *= mix(0.35, 1.0, lens);
 
   o = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
