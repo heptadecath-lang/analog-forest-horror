@@ -41,11 +41,15 @@ class SoldierRig {
          */
         const val SHOULDER_FWD = 0.12f
 
-        /** Weapon grip and foregrip targets, relative to the chest bone (forward metres, absolute height). */
-        const val GRIP_R_FWD = 0.28f
-        const val GRIP_R_Y = 1.28f
+        /**
+         * Weapon grip and foregrip targets, relative to the chest bone (forward metres, absolute height).
+         * Raised to shoulder height for the aiming pose, as in the Unrecord references: the gun sits
+         * in front of the face-level camera, not down at the belt.
+         */
+        const val GRIP_R_FWD = 0.34f
+        const val GRIP_R_Y = 1.44f
         const val FOREGRIP_L_FWD = 0.55f
-        const val FOREGRIP_L_Y = 1.30f
+        const val FOREGRIP_L_Y = 1.42f
 
         /** Relaxed (default) pose: hands hang beside the hips, elbows slightly bent. */
         const val RELAXED_HAND_Y = 0.92f
