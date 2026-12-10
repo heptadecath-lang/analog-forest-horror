@@ -16,11 +16,15 @@ import kotlin.math.*
  * follow the body yaw and the chest-mounted camera. Own shader, so Shaders.kt is untouched.
  * Only the arms are drawn (no torso, no head): the chest would fill the lens.
  *
- * Arms: procedural tubes that follow SoldierRig. The SWAT model's arms (Skin.kt) are kept in the
- * code but switched off: the model has no joints, and the skinned sleeves stretched at the elbows.
+ * Arms: procedural tubes that follow SoldierRig (the default). With RIG_DEBUG the rigged FPS arms
+ * model is drawn in its bind pose instead, to check its orientation and position on screen.
  * Pistol: the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh() stands in.
  */
 class ViewModel(ctx: Context) {
+
+    /** Debug: draw the rigged FPS arms (bind pose, no animation) instead of the procedural arms. */
+    private val rigDebug: GlbRender? =
+        if (RIG_DEBUG) GlbRender.load(ctx, RIG_PATH, textures = false) { m -> rigDebugPlacement(m) } else null
 
     /** Off: the SWAT model's arms are stretched (no joints). Set to true only with a rigged arm model. */
     private val useSwatArms = false
@@ -43,9 +47,19 @@ class ViewModel(ctx: Context) {
         modelMatrix(model, bodyYaw, ox, oy, oz)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
 
+        val rig = rigDebug
         val sk = skinned
         val sp = skinProg
-        if (sk != null && sp != null) {
+        if (rig != null) {
+            // debug: the rigged arms in bind pose, already placed in the soldier frame by rigDebugPlacement
+            prog.use()
+            prog.mat("uVP", vp)
+            prog.mat("uModel", model)
+            lights(prog, sunDir, sunCol, ambient, hdr)
+            prog.mat("uSocket", IDENT)
+            prog.f3("uBase", 0.35f, 0.35f, 0.36f)
+            rig.drawGeometry()
+        } else if (sk != null && sp != null) {
             skinPose.update(soldier)
             for (i in 0 until SkinRig.BONES) System.arraycopy(skinPose.mats, i * 16, boneBuf[i], 0, 16)
             sp.use()
@@ -122,6 +136,10 @@ class ViewModel(ctx: Context) {
         const val PISTOL_PATH = "effects/models/weapons/9_mm_black_pistol.glb"
         /** The SWAT model: its geometry is in centimetres, so it is scaled to metres. */
         const val SKIN_PATH = "effects/models/body/rocketbox.glb"
+        /** Rigged FPS arms (skin with 63 joints, UVs, animations). Bind pose only for now. */
+        const val RIG_PATH = "effects/models/body/fps_animations_fn_502_tactical.glb"
+        /** Debug: show the rigged arms in bind pose instead of the procedural arms, to check their placement. */
+        const val RIG_DEBUG = true
         private val SKIN_SCALE = floatArrayOf(
             0.01f, 0f, 0f, 0f,
             0f, 0.01f, 0f, 0f,
@@ -159,6 +177,24 @@ class ViewModel(ctx: Context) {
                 0f, s, 0f, 0f,
                 s, 0f, 0f, 0f,
                 -s * oz, -s * oy, s * ox, 1f
+            )
+        }
+
+        /**
+         * Rigged arms model -> soldier frame, debug placement. The model is in metres with forward along +Z
+         * (the gun bones Main/Slide sit at +Z), so the mapping is the same as the pistol's, at scale 1.
+         * The origin is put in front of the chest, at shoulder height; this is a first guess, to be
+         * corrected from a screenshot.
+         */
+        private fun rigDebugPlacement(m: GlbModel): FloatArray {
+            val ox = 0.25f    // forward of the chest
+            val oy = 1.40f    // shoulder height
+            val oz = 0f       // on the centre line
+            return floatArrayOf(
+                0f, 0f, -1f, 0f,
+                0f, 1f, 0f, 0f,
+                1f, 0f, 0f, 0f,
+                -oz, -oy, ox, 1f
             )
         }
 
