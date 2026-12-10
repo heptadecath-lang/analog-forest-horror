@@ -363,11 +363,13 @@ vec3 bloomTap(vec3 c){
 }
 
 void main(){
-  // bodycam fisheye: mild barrel, normalised so the corners stay on screen (issue #14)
+  // lens barrel distortion (issue #14, Unrecord-style fisheye). uFisheye arrives as 0.14 from
+  // ForestRenderer; it is scaled here so the distortion reads clearly. Corners stay on screen.
+  float fk = uFisheye * 2.5;
   vec2 fc = vUv - 0.5;
   vec2 fa = vec2(fc.x * uAspect, fc.y);
   float rmax2 = 0.25 * (uAspect * uAspect + 1.0);
-  vec2 uv = 0.5 + fc * (1.0 + uFisheye * dot(fa, fa)) / (1.0 + uFisheye * rmax2);
+  vec2 uv = 0.5 + fc * (1.0 + fk * dot(fa, fa)) / (1.0 + fk * rmax2);
   vec2 pa = vec2((uv.x - 0.5) * uAspect, uv.y - 0.5);
   float r2 = dot(pa, pa);
   uv.x += uShake * (uv.y - 0.5) * 0.03;
@@ -387,7 +389,7 @@ void main(){
   vec3 s0 = texture(uScene, uv).rgb;
   vec3 sb = texture(uScene, uv + vec2(px.x, 0.0)).rgb + texture(uScene, uv - vec2(px.x, 0.0)).rgb
           + texture(uScene, uv + vec2(0.0, px.y)).rgb + texture(uScene, uv - vec2(0.0, px.y)).rgb;
-  vec3 soft = s0 * 1.32 - sb * 0.08;   // in-camera sharpening, like a cheap body camera
+  vec3 soft = s0 * 1.18 - sb * 0.04;   // light in-camera sharpening; more of it would amplify the grain
   float sr = max(texture(uScene, uv + dir * ca).r, 0.0);
   float sbl = texture(uScene, uv - dir * ca).b;
   vec3 sc = max(vec3(mix(soft.r, sr, 0.5), soft.g, mix(soft.b, sbl, 0.5)), vec3(0.0)) * uInvHdr;
@@ -417,12 +419,13 @@ void main(){
   vec4 w = uInvVP * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
   float dist = length(w.xyz / w.w - uCam);
   if (d >= 0.99999) dist = 80.0;
-  // depth of field: the screen centre is the focus, things much closer than it go soft
+  // depth of field: the screen centre is the focus, things much closer than it go soft.
+  // Kept gentle (0.4): the held pistol and arms must stay readable.
   float dc = texture(uDepth, vec2(0.5)).r;
   vec4 wc = uInvVP * vec4(0.0, 0.0, dc * 2.0 - 1.0, 1.0);
   float focus = (dc >= 0.99999) ? 20.0 : clamp(length(wc.xyz / wc.w - uCam), 1.5, 25.0);
   float nearK = clamp((focus * 0.6 - dist) / (focus * 0.6), 0.0, 1.0);
-  float coc = nearK * nearK;
+  float coc = nearK * nearK * 0.4;
   if (coc > 0.02) {
     vec3 dacc = sc;
     for (int i = 0; i < 8; i++) {
@@ -466,18 +469,19 @@ void main(){
   float n1 = hash12(gp + fr * 17.13);
   float n2 = hash12(gp * 1.31 + fr * 5.7 + 3.1);
   float gn = n1 + n2 - 1.0;
-  // camera noise lives in the shadows only; lit areas stay clean (issue #8)
+  // sensor noise, kept light: it lives in the shadows, and lit areas stay clean (issue #8).
+  // Earlier values (0.11 shadow grain, 0.018 global) made the picture look like static.
   float dark = 1.0 - smoothstep(0.03, 0.22, luma);
-  col += gn * 0.11 * dark;
-  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.02 * dark;
-  col += gn * 0.018;   // fine digital sensor grain everywhere, barely visible
-  col += (hash12(gp * 0.73 + fr * 2.9) - 0.5) * vec3(0.006, -0.004, 0.008);   // faint chroma noise
+  col += gn * 0.03 * dark;
+  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.005 * dark;
+  col += gn * 0.004;   // a whisper of sensor grain everywhere
+  col += (hash12(gp * 0.73 + fr * 2.9) - 0.5) * vec3(0.002, -0.0015, 0.0025);   // faint chroma noise
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
-  col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.012 * dark;
+  col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.003 * dark;
 
-  // soft lens vignette, corners only; the corners also drift slightly cool
-  float vig = smoothstep(0.45, 1.25, sqrt(r2));
-  col *= (1.0 - vig * 0.55) * mix(vec3(1.0), vec3(0.97, 0.98, 1.02), vig);
+  // lens vignette: stronger than before, the frame falls off towards the corners
+  float vig = smoothstep(0.3, 1.05, sqrt(r2));
+  col *= (1.0 - vig * 0.85) * mix(vec3(1.0), vec3(0.97, 0.98, 1.02), vig);
   // very faint lens dirt, fixed to the lens (uses pre-fisheye vUv)
   col *= 0.98 + 0.02 * hash12(floor(vUv * vec2(18.0, 10.0)) + floor(uTime * 0.5));
 
