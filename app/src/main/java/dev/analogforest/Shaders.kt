@@ -438,6 +438,15 @@ void main(){
   // subtle motion blur on fast turns, driven by the Bodycam rig shake amount
   float mbK = clamp(abs(uShake) * 0.30, 0.0, 0.30);
   sc = mix(sc, texture(uScene, uv + vec2(px.x * 2.0 * uShake, px.y * 1.0 * uShake)).rgb * uInvHdr, mbK);
+  // radial blur: the periphery of the lens is softer than the centre, as on a cheap wide lens.
+  // The sample runs towards the centre, so the edges smear radially and the centre stays sharp.
+  float rr = sqrt(r2);
+  float rk = smoothstep(0.30, 0.90, rr) * 0.6;
+  vec3 rbl = sc;
+  for (int i = 1; i <= 4; i++) {
+    rbl += texture(uScene, uv - dir * (float(i) * 0.014)).rgb * uInvHdr;
+  }
+  sc = mix(sc, rbl / 5.0, rk);
   // depth fog: distant geometry fades into the horizon haze, not into black.
   // Thicker close to the ground (cold ground mist); uFog itself is the base density.
   float wy = w.y / w.w;
@@ -455,10 +464,12 @@ void main(){
   // UE5-like contrast: crush the blacks slightly, highlights stay unclipped
   col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(luma), col, 0.78);
-  // split toning, bodycam / Unrecord-like: cold teal in the shadows, neutral-warm highlights
+  // muted colour: a little less saturation than the cold grade used to have
+  col = mix(vec3(luma), col, 0.70);
+  // warm grade, as in the Unrecord references: neutral-cool shadows, warm highlights, a slightly warm overall
   float hiT = smoothstep(0.35, 0.9, luma);
-  col *= mix(vec3(0.90, 1.00, 1.08), vec3(1.04, 1.01, 0.95), hiT);
+  col *= mix(vec3(0.95, 0.98, 1.00), vec3(1.08, 1.02, 0.90), hiT);
+  col *= vec3(1.03, 1.00, 0.94);
   // filmic shoulder: highlights above 0.8 roll off softly instead of clipping flat
   vec3 hiK = max(col - 0.8, vec3(0.0));
   col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-hiK / 0.2));
@@ -469,11 +480,10 @@ void main(){
   float n1 = hash12(gp + fr * 17.13);
   float n2 = hash12(gp * 1.31 + fr * 5.7 + 3.1);
   float gn = n1 + n2 - 1.0;
-  // sensor noise, kept light: it lives in the shadows, and lit areas stay clean (issue #8).
-  // Earlier values (0.11 shadow grain, 0.018 global) made the picture look like static.
+  // sensor noise: heavier in the dark (night-camera look), light in the lit areas (issue #8).
   float dark = 1.0 - smoothstep(0.03, 0.22, luma);
-  col += gn * 0.03 * dark;
-  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.005 * dark;
+  col += gn * 0.05 * dark;
+  col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.008 * dark;
   col += gn * 0.004;   // a whisper of sensor grain everywhere
   col += (hash12(gp * 0.73 + fr * 2.9) - 0.5) * vec3(0.002, -0.0015, 0.0025);   // faint chroma noise
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
@@ -493,6 +503,11 @@ void main(){
   vec4 ov = texture(uOverlay, vec2(vUv.x + 0.0006 * sin(uTime * 40.0), 1.0 - vUv.y));
   float ba = (ov.r > ov.g * 2.5 + 0.05) ? uBlink : 1.0;
   col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
+
+  // circular lens mask: the picture is an oval inside the frame, the corners are black (Unrecord-style)
+  float ell = length(vec2((vUv.x - 0.5) * 1.9, (vUv.y - 0.5) * 2.0));
+  float lens = 1.0 - smoothstep(0.98, 1.02, ell);
+  col *= lens;
 
   o = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
