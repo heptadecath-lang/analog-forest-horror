@@ -30,7 +30,8 @@ class Game {
     private var eyeSmooth = 0f
     private val rnd = java.util.Random(9)
     private val rig = BodycamRig()
-    private val soldier = SoldierRig()
+    /** Public so the renderer can draw the arms and the pistol from the same pose. */
+    val soldier = SoldierRig()
 
     // camera output
     var ex = 0f; var ey = 0f; var ez = 0f
@@ -54,6 +55,8 @@ class Game {
     init {
         eyeSmooth = world.groundAt(px, pz) + CHEST
         rig.reset(yaw, pitch)
+        // low-ready with the pistol: right hand on the grip, left hand under it, elbows in
+        soldier.aiming = true
     }
 
     fun clockSeconds(): Int = floor(time).toInt()
