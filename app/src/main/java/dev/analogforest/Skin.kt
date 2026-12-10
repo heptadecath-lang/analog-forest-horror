@@ -20,6 +20,11 @@ object SkinRig {
     const val BONES = 10
     /** Width of the falloff around each bone, metres. Smaller is sharper, larger is softer. */
     const val SIGMA = 0.08f
+    /**
+     * Arms start this far out from the body's centre line (metres). Closer vertices belong to the torso:
+     * the shoulder bones reach over the chest, so without this cut the torso sides were drawn as arms.
+     */
+    const val ARM_MIN_Z = 0.12f
 
     const val B_SPINE = 0
     const val B_NECK = 1
@@ -114,6 +119,8 @@ object SkinBuild {
                 val x = src[i * 8]; val y = src[i * 8 + 1]; val z = src[i * 8 + 2]
                 // the body box: legs, torso, head and arms; props out to the sides are dropped
                 if (abs(x) > 0.4f || y < -0.01f || y > 1.85f || abs(z) > 0.3f) continue
+                // the arms hang outside the chest: vertices nearer the centre line are torso
+                if (abs(z) < SkinRig.ARM_MIN_Z) continue
                 SkinRig.weights(x, y, z, bi, bw)
                 if (bi[0] < SkinRig.B_UPPER_L || bi[0] > SkinRig.B_FORE_R) continue   // not an arm
                 map[i] = count++
