@@ -57,12 +57,20 @@ class GlbRender private constructor(
          * @param textures false skips decoding the embedded images (keeps memory down for small props
          * drawn with [drawFlat]).
          */
-        fun load(ctx: Context, path: String, textures: Boolean = true, place: (GlbModel) -> FloatArray): GlbRender? = try {
+        fun load(
+            ctx: Context,
+            path: String,
+            textures: Boolean = true,
+            keep: (String?) -> Boolean = { true },
+            place: (GlbModel) -> FloatArray
+        ): GlbRender? = try {
             val bytes = ctx.assets.open(path).use { it.readBytes() }
-            val model = Glb.parse(bytes)
+            val model = Glb.parse(bytes, keep)
             val chunks = GlbConvert.toChunks(model, place(model))
+            // only images that a kept primitive uses: a skinned pack can carry several 2048 px maps
+            val used = chunks.map { it.image }.toSet()
             val tex = IntArray(model.images.size) { i ->
-                if (!textures || model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
+                if (!textures || i !in used || model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
             }
             GlbRender(chunks, chunks.map { GpuMesh(it.md) }, tex)
         } catch (e: Exception) {
