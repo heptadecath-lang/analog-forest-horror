@@ -19,6 +19,13 @@ import kotlin.math.*
  * Arms: procedural tubes that follow SoldierRig (the default). With RIG_DEBUG the rigged FPS arms
  * model is drawn in its bind pose instead, to check its orientation and position on screen.
  * Pistol: the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh() stands in.
+ *
+ * Sway (merged from the glock-first-person branch): [WeaponSway] gives the pistol its weight —
+ * lag on turns, footfall sag, breathing, the run pose and the cover pull-in. The branch applied
+ * it in camera space to a camera-space gun; here the same outputs are applied in the soldier
+ * frame to the whole arms+pistol group, rotated about the grip, so the hands stay on the gun.
+ * Axis mapping camera -> soldier: camera right = soldier +Z, up = +Y, forward = +X, so the
+ * branch rotX (muzzle pitch) is a rotation about soldier Z and rotY (yaw) about soldier Y.
  */
 class ViewModel(ctx: Context) {
 
@@ -38,13 +45,22 @@ class ViewModel(ctx: Context) {
     private val pistolGlb: GlbRender? = GlbRender.load(ctx, PISTOL_PATH, textures = false) { m -> pistolPlacement(m) }
     private val pistolFallback: GpuMesh? = if (pistolGlb == null) GpuMesh(Pistol.mesh()) else null
     private val model = FloatArray(16)
+    private val swayMat = FloatArray(16)
 
-    /** Draws the arms and the pistol. [vp] is the camera view-projection, [hdr] the scene HDR scale. */
+    /**
+     * Draws the arms and the pistol. [vp] is the camera view-projection, [hdr] the scene HDR scale.
+     * [swayRotX]/[swayRotY] and [swayOffX]/[swayOffY] are the [WeaponSway] outputs (radians and
+     * metres, camera-space meaning: rotX pitches the muzzle, rotY yaws it, offX is to the right,
+     * offY is up); they are applied in the soldier frame about the grip, see [swayMatrix].
+     */
     fun draw(
         soldier: SoldierRig, bodyYaw: Float, ox: Float, oy: Float, oz: Float,
-        vp: FloatArray, hdr: Float, sunDir: FloatArray, sunCol: FloatArray, ambient: Float
+        vp: FloatArray, hdr: Float, sunDir: FloatArray, sunCol: FloatArray, ambient: Float,
+        swayRotX: Float, swayRotY: Float, swayOffX: Float, swayOffY: Float
     ) {
         modelMatrix(model, bodyYaw, ox, oy, oz)
+        val sk0 = soldier.socket
+        swayMatrix(swayMat, sk0[12], sk0[13], sk0[14], swayRotX, swayRotY, swayOffX, swayOffY)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
 
         val rig = rigDebug
@@ -55,6 +71,7 @@ class ViewModel(ctx: Context) {
             prog.use()
             prog.mat("uVP", vp)
             prog.mat("uModel", model)
+            prog.mat("uSway", swayMat)
             lights(prog, sunDir, sunCol, ambient, hdr)
             prog.mat("uSocket", IDENT)
             prog.f3("uBase", 0.35f, 0.35f, 0.36f)
@@ -65,6 +82,7 @@ class ViewModel(ctx: Context) {
             sp.use()
             sp.mat("uVP", vp)
             sp.mat("uModel", model)
+            sp.mat("uSway", swayMat)
             for (i in 0 until SkinRig.BONES) sp.mat("uBone[$i]", boneBuf[i])
             lights(sp, sunDir, sunCol, ambient, hdr)
             sp.f3("uBase", 0.16f, 0.17f, 0.15f)
@@ -76,6 +94,7 @@ class ViewModel(ctx: Context) {
             prog.use()
             prog.mat("uVP", vp)
             prog.mat("uModel", model)
+            prog.mat("uSway", swayMat)
             lights(prog, sunDir, sunCol, ambient, hdr)
             prog.mat("uSocket", IDENT)
             prog.f3("uBase", 0.16f, 0.17f, 0.15f)
@@ -86,6 +105,7 @@ class ViewModel(ctx: Context) {
         prog.use()
         prog.mat("uVP", vp)
         prog.mat("uModel", model)
+        prog.mat("uSway", swayMat)
         lights(prog, sunDir, sunCol, ambient, hdr)
         prog.mat("uSocket", soldier.socket)
         prog.f3("uBase", 0.09f, 0.09f, 0.10f)
@@ -211,6 +231,31 @@ class ViewModel(ctx: Context) {
             out[12] = ox; out[13] = oy; out[14] = oz; out[15] = 1f
         }
 
+        /**
+         * Weapon sway in the soldier frame, column-major: rotation about the grip point
+         * ([gripX], [gripY], [gripZ] — the socket origin) plus a small offset, so the hands
+         * stay on the gun while the muzzle moves. [rotX]/[rotY] and [offX]/[offY] keep the
+         * camera-space meaning of [WeaponSway] (rotX pitches the muzzle down when negative,
+         * rotY yaws it, offX is to the right, offY is up); mapped to the soldier frame
+         * (forward +X, up +Y, right +Z) that is R = Rz(rotX) * Ry(rotY) and offset
+         * (0, offY, offX). Identity when all four inputs are zero.
+         */
+        fun swayMatrix(
+            out: FloatArray, gripX: Float, gripY: Float, gripZ: Float,
+            rotX: Float, rotY: Float, offX: Float, offY: Float
+        ) {
+            val ca = cos(rotX); val sa = sin(rotX); val cb = cos(rotY); val sb = sin(rotY)
+            // R rows: (ca*cb, -sa, ca*sb) / (sa*cb, ca, sa*sb) / (-sb, 0, cb)
+            out[0] = ca * cb; out[1] = sa * cb; out[2] = -sb; out[3] = 0f
+            out[4] = -sa; out[5] = ca; out[6] = 0f; out[7] = 0f
+            out[8] = ca * sb; out[9] = sa * sb; out[10] = cb; out[11] = 0f
+            // t = grip + offset - R * grip
+            out[12] = gripX - (out[0] * gripX + out[4] * gripY + out[8] * gripZ)
+            out[13] = gripY + offY - (out[1] * gripX + out[5] * gripY + out[9] * gripZ)
+            out[14] = gripZ + offX - (out[2] * gripX + out[6] * gripY + out[10] * gripZ)
+            out[15] = 1f
+        }
+
         private const val VS = """
 #version 300 es
 precision highp float;
@@ -219,14 +264,15 @@ layout(location=1) in vec3 aNor;
 layout(location=2) in vec2 aUv;
 uniform mat4 uVP;
 uniform mat4 uModel;   // soldier frame -> world
+uniform mat4 uSway;    // weapon sway in the soldier frame, about the grip
 uniform mat4 uSocket;  // part frame -> soldier frame (identity for the arms)
 out vec3 vWorld;
 out vec3 vNor;
 void main(){
-  vec4 lp = uSocket * vec4(aPos, 1.0);
+  vec4 lp = uSway * uSocket * vec4(aPos, 1.0);
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
-  vNor = mat3(uModel) * (mat3(uSocket) * aNor);
+  vNor = mat3(uModel) * (mat3(uSway) * (mat3(uSocket) * aNor));
   gl_Position = uVP * wp;
 }
 """
@@ -241,6 +287,7 @@ layout(location=2) in vec4 aJoint;
 layout(location=3) in vec4 aWeight;
 uniform mat4 uVP;
 uniform mat4 uModel;   // soldier frame -> world
+uniform mat4 uSway;    // weapon sway in the soldier frame, about the grip
 uniform mat4 uBone[10];
 out vec3 vWorld;
 out vec3 vNor;
@@ -249,10 +296,10 @@ void main(){
           + aWeight.y * uBone[int(aJoint.y)]
           + aWeight.z * uBone[int(aJoint.z)]
           + aWeight.w * uBone[int(aJoint.w)];
-  vec4 lp = sk * vec4(aPos, 1.0);
+  vec4 lp = uSway * sk * vec4(aPos, 1.0);
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
-  vNor = mat3(uModel) * (mat3(sk) * aNor);
+  vNor = mat3(uModel) * (mat3(uSway) * (mat3(sk) * aNor));
   gl_Position = uVP * wp;
 }
 """
@@ -328,5 +375,63 @@ class DynMesh {
         GLES30.glBindVertexArray(vao)
         GLES20.glDrawElements(GLES20.GL_TRIANGLES, count, GLES20.GL_UNSIGNED_SHORT, 0)
         GLES30.glBindVertexArray(0)
+    }
+}
+
+/**
+ * Weight of the pistol (step 3) and the run and cover poses (steps 4-5). Every part is a spring:
+ * the gun trails a turn of the head, dips on each footfall and comes back, breathes at rest and
+ * droops slightly when still; at a run it drops and swings out to the right; near a wall it is
+ * pulled in and down. Each output is smoothed by its spring, so nothing jumps.
+ */
+class WeaponSway {
+    private val yawS = Spring(5.5f, 0.75f)     // heavy gun lags the head
+    private val pitchS = Spring(5.5f, 0.75f)
+    private val sagS = Spring(6f, 0.45f)       // footfall dip, springs back
+    private val runS = Spring(2.6f, 1f)        // run blend, slow return when the run stops
+    private val coverS = Spring(6f, 0.9f)      // pulled in at walls
+
+    private var prevYaw = 0f
+    private var prevPitch = 0f
+    private var inited = false
+
+    /** Gun rotation about the hold point, radians, and offset in metres, camera space. */
+    var rotX = 0f; private set
+    var rotY = 0f; private set
+    var offX = 0f; private set
+    var offY = 0f; private set
+
+    /**
+     * @param yaw, pitch the look angles (rad), @param speed walking speed, @param maxSpeed for normalising,
+     * @param phase footstep phase, @param time seconds, @param cover 0 in the open, 1 pressed to a wall.
+     */
+    fun update(dt: Float, yaw: Float, pitch: Float, speed: Float, maxSpeed: Float, phase: Float, time: Float, cover: Float) {
+        if (dt <= 0f) return
+        if (!inited) { prevYaw = yaw; prevPitch = pitch; inited = true }
+        val yawRate = ((yaw - prevYaw) / dt).coerceIn(-8f, 8f)
+        val pitchRate = ((pitch - prevPitch) / dt).coerceIn(-8f, 8f)
+        prevYaw = yaw; prevPitch = pitch
+
+        val move = (speed / maxSpeed).coerceIn(0f, 1f)
+        val run = runS.step(((move - 0.7f) / 0.3f).coerceIn(0f, 1f), dt)
+        val boost = 1f + run                    // the weight shows more at a run
+
+        // lag behind the look: trails the turn, settles with a small overshoot
+        val lagY = yawS.step((-yawRate * 0.03f).coerceIn(-0.12f, 0.12f) * boost, dt)
+        val lagP = pitchS.step((-pitchRate * 0.03f).coerceIn(-0.10f, 0.10f) * boost, dt)
+        // footfall: each strike dips the gun, the spring brings it back
+        val s = sin(PI.toFloat() * phase)
+        val impact = (1f - abs(s)).pow(6)
+        val sag = sagS.step(-impact * 0.015f * move * boost, dt)
+        // breathing at rest, a slow droop when still
+        val rest = 1f - move
+        val breath = sin(time * 1.6f)
+        // cover: pulled in (left, towards the body) and down
+        val c = coverS.step(cover, dt)
+
+        rotY = lagY - 0.25f * run + 0.10f * c
+        rotX = lagP - 0.55f * run - 0.20f * c
+        offX = s * 0.012f * move * boost + 0.03f * run - 0.06f * c
+        offY = sag - 0.02f * run - 0.05f * c - 0.008f * rest + breath * 0.003f * (0.4f + 0.6f * rest)
     }
 }

@@ -58,6 +58,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var glb: GlbRender? = null
     /** First-person arms and pistol (bodycam view), built in onSurfaceCreated. */
     private var viewModel: ViewModel? = null
+    /** Pistol weight, run and cover poses (merged from the glock-first-person branch). */
+    private val sway = WeaponSway()
 
     // targets
     private var sceneFbo: Fbo? = null
@@ -329,6 +331,17 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         bushMain.upload()
     }
 
+    /** How close the body is to a trench or bunker wall: 0 in the open, 1 pressed against it. */
+    private fun coverAt(): Float {
+        val t = game.world.trench
+        val x = game.px; val z = game.pz
+        val inTrenchZ = abs(z - t.tz) < Trench.HALF_LEN
+        val wall = if (inTrenchZ && abs(x - Trench.TX) < 0.9f) 0.9f - abs(x - Trench.TX)
+                   else min(t.trenchDist(x, z), t.bunkerDist(x, z))
+        val u = ((wall - 0.1f) / 0.7f).coerceIn(0f, 1f)
+        return 1f - u * u * (3f - 2f * u)
+    }
+
     private fun lightUniforms(p: Prog) {
         p.f3("uCam", game.ex, game.ey, game.ez)
         // clear winter day: a warm low sun plus the blue sky as fill light
@@ -352,6 +365,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val dtMs = dt * 1000f
         emaMs = if (emaMs == 0f) dtMs else emaMs * 0.9f + dtMs * 0.1f
         game.update(dt.coerceIn(0.001f, 0.05f))
+        sway.update(dt.coerceIn(0.001f, 0.05f), game.yaw, game.pitch, game.moveSpeed, 2.1f, game.movePhase, game.time, coverAt())
         frame++
         computeMatrices()
         computeLightMatrix()
@@ -465,7 +479,8 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         viewModel?.draw(
             game.soldier, game.soldier.bodyYaw,
             game.px, game.world.groundAt(game.px, game.pz), game.pz,
-            vp, hdrScale, sunVec, sunColVec, 0.18f
+            vp, hdrScale, sunVec, sunColVec, 0.18f,
+            sway.rotX, sway.rotY, sway.offX, sway.offY
         )
 
         // falling snow
