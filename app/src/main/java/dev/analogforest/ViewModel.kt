@@ -16,9 +16,15 @@ import kotlin.math.*
  * follow the body yaw and the chest-mounted camera. Own shader, so Shaders.kt is untouched.
  * Only the arms are drawn (no torso, no head): the chest would fill the lens.
  *
- * Arms: procedural tubes that follow SoldierRig (the default). With RIG_DEBUG the rigged FPS arms
- * model is drawn in its bind pose instead, to check its orientation and position on screen.
- * Pistol: the imported 9 mm model (GLB). If it cannot be loaded, the procedural Pistol.mesh() stands in.
+ * Arms: the rigged FPS arms model (fps_animations_fn_502_tactical.glb), skin-baked at load into
+ * its authored two-hand grip pose and drawn with its own diffuse texture. The FN pistol that is
+ * part of that model is cut out in code at load (only the arms primitive is kept); the one pistol
+ * in frame is the imported 9 mm model (GLB), textured. Procedural tube arms and Pistol.mesh()
+ * remain as fallbacks if a model cannot be loaded.
+ *
+ * Both models are placed in the part frame (origin at the grip, +X along the barrel, +Y up,
+ * +Z to the right) and drawn through one group matrix anchored near the SoldierRig socket, so
+ * hands and pistol move as one group under sway.
  *
  * Sway (merged from the glock-first-person branch): [WeaponSway] gives the pistol its weight —
  * lag on turns, footfall sag, breathing, the run pose and the cover pull-in. The branch applied
@@ -29,9 +35,9 @@ import kotlin.math.*
  */
 class ViewModel(ctx: Context) {
 
-    /** Debug: draw the rigged FPS arms (bind pose, no animation) instead of the procedural arms. */
-    private val rigDebug: GlbRender? =
-        if (RIG_DEBUG) GlbRender.load(ctx, RIG_PATH, textures = false) { m -> rigDebugPlacement(m) } else null
+    /** FPS arms, skin-baked into the grip pose, FN pistol filtered out, diffuse texture on. */
+    private val fpsArms: GlbRender? =
+        GlbRender.load(ctx, RIG_PATH, textures = true, prepare = { m -> prepareArms(m) }) { armsPlacement() }
 
     /** Off: the SWAT model's arms are stretched (no joints). Set to true only with a rigged arm model. */
     private val useSwatArms = false
@@ -42,10 +48,12 @@ class ViewModel(ctx: Context) {
     private val skinProg: Prog? = if (skinned != null) Prog(VS_SKIN, FS) else null
     private val skinPose = SkinPose()
     private val boneBuf = Array(SkinRig.BONES) { FloatArray(16) }
-    private val pistolGlb: GlbRender? = GlbRender.load(ctx, PISTOL_PATH, textures = false) { m -> pistolPlacement(m) }
+    private val pistolGlb: GlbRender? =
+        GlbRender.load(ctx, PISTOL_PATH, textures = true, prepare = { m -> GlbConvert.select(m) { true } }) { m -> pistolPlacement(m) }
     private val pistolFallback: GpuMesh? = if (pistolGlb == null) GpuMesh(Pistol.mesh()) else null
     private val model = FloatArray(16)
     private val swayMat = FloatArray(16)
+    private val groupMat = FloatArray(16)
 
     /**
      * Draws the arms and the pistol. [vp] is the camera view-projection, [hdr] the scene HDR scale.
@@ -60,22 +68,28 @@ class ViewModel(ctx: Context) {
     ) {
         modelMatrix(model, bodyYaw, ox, oy, oz)
         val sk0 = soldier.socket
-        swayMatrix(swayMat, sk0[12], sk0[13], sk0[14], swayRotX, swayRotY, swayOffX, swayOffY)
+        // group anchor: the grip, pushed forward/up/right from the socket so the forearms enter
+        // the frame from the bottom corners and the pistol sits low-centre (bodycam view)
+        val gripX = sk0[12] + GROUP_FWD
+        val gripY = sk0[13] + GROUP_LIFT
+        val gripZ = sk0[14] + GROUP_RIGHT
+        groupMatrix(groupMat, gripX, gripY, gripZ)
+        swayMatrix(swayMat, gripX, gripY, gripZ, swayRotX, swayRotY, swayOffX, swayOffY)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
 
-        val rig = rigDebug
+        val rig = fpsArms
         val sk = skinned
         val sp = skinProg
         if (rig != null) {
-            // debug: the rigged arms in bind pose, already placed in the soldier frame by rigDebugPlacement
+            // FPS arms in the authored grip pose, textured, in the part frame via uSocket
             prog.use()
             prog.mat("uVP", vp)
             prog.mat("uModel", model)
             prog.mat("uSway", swayMat)
             lights(prog, sunDir, sunCol, ambient, hdr)
-            prog.mat("uSocket", IDENT)
-            prog.f3("uBase", 0.35f, 0.35f, 0.36f)
-            rig.drawGeometry()
+            prog.mat("uSocket", groupMat)
+            prog.i("uTex", 0)
+            rig.draw(prog)
         } else if (sk != null && sp != null) {
             skinPose.update(soldier)
             for (i in 0 until SkinRig.BONES) System.arraycopy(skinPose.mats, i * 16, boneBuf[i], 0, 16)
@@ -85,7 +99,8 @@ class ViewModel(ctx: Context) {
             sp.mat("uSway", swayMat)
             for (i in 0 until SkinRig.BONES) sp.mat("uBone[$i]", boneBuf[i])
             lights(sp, sunDir, sunCol, ambient, hdr)
-            sp.f3("uBase", 0.16f, 0.17f, 0.15f)
+            sp.f3("uBaseColor", 0.16f, 0.17f, 0.15f)
+            sp.f("uHasTex", 0f)
             sk.draw()
         } else {
             val md = MeshData()
@@ -97,20 +112,25 @@ class ViewModel(ctx: Context) {
             prog.mat("uSway", swayMat)
             lights(prog, sunDir, sunCol, ambient, hdr)
             prog.mat("uSocket", IDENT)
-            prog.f3("uBase", 0.16f, 0.17f, 0.15f)
+            prog.f3("uBaseColor", 0.16f, 0.17f, 0.15f)
+            prog.f("uHasTex", 0f)
             arms.draw()
         }
 
-        // pistol: placed by the right-hand socket (origin at the grip, +X along the barrel)
+        // the one pistol: same group matrix as the arms, so the grip stays in the hands under sway
         prog.use()
         prog.mat("uVP", vp)
         prog.mat("uModel", model)
         prog.mat("uSway", swayMat)
         lights(prog, sunDir, sunCol, ambient, hdr)
-        prog.mat("uSocket", soldier.socket)
-        prog.f3("uBase", 0.09f, 0.09f, 0.10f)
+        prog.mat("uSocket", groupMat)
+        prog.i("uTex", 0)
         val glb = pistolGlb
-        if (glb != null) glb.drawGeometry() else pistolFallback?.draw()
+        if (glb != null) glb.draw(prog) else {
+            prog.f3("uBaseColor", 0.09f, 0.09f, 0.10f)
+            prog.f("uHasTex", 0f)
+            pistolFallback?.draw()
+        }
     }
 
     private fun lights(p: Prog, sunDir: FloatArray, sunCol: FloatArray, ambient: Float, hdr: Float) {
@@ -156,10 +176,12 @@ class ViewModel(ctx: Context) {
         const val PISTOL_PATH = "effects/models/weapons/9_mm_black_pistol.glb"
         /** The SWAT model: its geometry is in centimetres, so it is scaled to metres. */
         const val SKIN_PATH = "effects/models/body/rocketbox.glb"
-        /** Rigged FPS arms (skin with 63 joints, UVs, animations). Bind pose only for now. */
+        /** Rigged FPS arms (63 joints, walk/run/shot/reload animations, FN 502 in the same file). */
         const val RIG_PATH = "effects/models/body/fps_animations_fn_502_tactical.glb"
-        /** Debug: show the rigged arms in bind pose instead of the procedural arms, to check their placement. */
-        const val RIG_DEBUG = true
+        /** Group anchor offsets from the SoldierRig socket origin, soldier frame metres. */
+        const val GROUP_FWD = 0.10f
+        const val GROUP_LIFT = 0.06f
+        const val GROUP_RIGHT = 0.04f
         private val SKIN_SCALE = floatArrayOf(
             0.01f, 0f, 0f, 0f,
             0f, 0.01f, 0f, 0f,
@@ -200,21 +222,49 @@ class ViewModel(ctx: Context) {
             )
         }
 
+        /** True for the arms primitive of the FPS model (mesh arms_arms_0, material "arms"). */
+        fun isArmPrimitive(p: GlbPrimitive): Boolean =
+            p.materialName == "arms" || p.meshName.startsWith("arms")
+
+        /** True for the FN pistol primitive inside the FPS arms model (mesh 502_1_low.001_gun_0). */
+        fun isFpsGunPrimitive(p: GlbPrimitive): Boolean =
+            p.meshName.contains("gun") || p.meshName.contains("502")
+
         /**
-         * Rigged arms model -> soldier frame, debug placement. The model is in metres with forward along +Z
-         * (the gun bones Main/Slide sit at +Z), so the axes map as: part X = model Z, part Y = model Y,
-         * part Z = -model X, at scale 1. The offset puts the model's right hand (joint Hand_R, bind pose
-         * at model (-0.127, 0.018, 0.106)) on the right grip of SoldierRig in the aiming pose: 0.34 m
-         * ahead of the chest, 1.44 m high, on the centre line. Then the left hand sits about 0.2 m short
-         * of the foregrip, which is acceptable for a first check.
+         * Load-time preparation of the FPS arms model: keep only the arms primitive (the FN pistol
+         * inside the file is cut out here, in code), bake the skin into the authored grip pose and
+         * prune the image list to the arms diffuse texture.
          */
-        private fun rigDebugPlacement(m: GlbModel): FloatArray {
+        fun prepareArms(m: GlbModel): GlbModel {
+            val arms = GlbConvert.select(m) { isArmPrimitive(it) }
+            return if (arms.prims.isNotEmpty()) arms else GlbConvert.select(m) { !isFpsGunPrimitive(it) }
+        }
+
+        /**
+         * FPS arms model (skin-baked, metres: X lateral, Y up, Z toward the muzzle) -> part frame
+         * (origin at the grip, +X along the barrel, +Y up, +Z to the right).
+         * Measured on the model: the FN gun inside it spans x[-0.103,-0.042] y[-0.074,0.140]
+         * z[0.184,0.453]; at scale 0.75 that is a 0.20 m pistol, matching the Glock's part-frame
+         * bounds x[-0.024,0.176] y[-0.093,0.062]. So the reference point (-0.0725, 0.0573, 0.216)
+         * (gun centre line, grip) maps to the part origin and the hands land on the Glock grip.
+         * Mapping: part X = 0.75*(model Z - 0.216), part Y = 0.75*(model Y - 0.0573),
+         * part Z = -0.75*(model X + 0.0725). Column-major.
+         */
+        fun armsPlacement(): FloatArray {
+            val s = 0.75f
             return floatArrayOf(
-                0f, 0f, -1f, 0f,
-                0f, 1f, 0f, 0f,
-                1f, 0f, 0f, 0f,
-                0.234f, 1.422f, -0.127f, 1f   // offset: part = axes(model) + this
+                0f, 0f, -s, 0f,
+                0f, s, 0f, 0f,
+                s, 0f, 0f, 0f,
+                -s * 0.216f, -s * 0.0573f, -s * 0.0725f, 1f
             )
+        }
+
+        /** Part frame -> soldier frame: identity rotation, origin at the grip point. */
+        fun groupMatrix(out: FloatArray, gripX: Float, gripY: Float, gripZ: Float) {
+            out.fill(0f)
+            out[0] = 1f; out[5] = 1f; out[10] = 1f; out[15] = 1f
+            out[12] = gripX; out[13] = gripY; out[14] = gripZ
         }
 
         /**
@@ -268,11 +318,13 @@ uniform mat4 uSway;    // weapon sway in the soldier frame, about the grip
 uniform mat4 uSocket;  // part frame -> soldier frame (identity for the arms)
 out vec3 vWorld;
 out vec3 vNor;
+out vec2 vUv;
 void main(){
   vec4 lp = uSway * uSocket * vec4(aPos, 1.0);
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
   vNor = mat3(uModel) * (mat3(uSway) * (mat3(uSocket) * aNor));
+  vUv = aUv;
   gl_Position = uVP * wp;
 }
 """
@@ -291,6 +343,7 @@ uniform mat4 uSway;    // weapon sway in the soldier frame, about the grip
 uniform mat4 uBone[10];
 out vec3 vWorld;
 out vec3 vNor;
+out vec2 vUv;
 void main(){
   mat4 sk = aWeight.x * uBone[int(aJoint.x)]
           + aWeight.y * uBone[int(aJoint.y)]
@@ -300,17 +353,23 @@ void main(){
   vec4 wp = uModel * lp;
   vWorld = wp.xyz;
   vNor = mat3(uModel) * (mat3(uSway) * (mat3(sk) * aNor));
+  vUv = vec2(0.0);
   gl_Position = uVP * wp;
 }
 """
 
-        // flat, shadowless: the viewmodel only takes the sun and the sky fill
+        // shadowless: the viewmodel only takes the sun and the sky fill.
+        // Textured chunks sample their diffuse map (arms sleeves/gloves, pistol); flat fallbacks
+        // set uHasTex = 0 and use uBaseColor alone.
         private const val FS = """
 #version 300 es
 precision highp float;
 in vec3 vWorld;
 in vec3 vNor;
-uniform vec3 uBase;
+in vec2 vUv;
+uniform sampler2D uTex;
+uniform float uHasTex;
+uniform vec3 uBaseColor;
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
 uniform float uAmbient;
@@ -320,7 +379,8 @@ void main(){
   vec3 N = normalize(vNor);
   float ndl = max(dot(N, uSunDir), 0.0);
   vec3 sky = mix(vec3(0.74, 0.82, 0.92), vec3(0.30, 0.50, 0.86), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 col = uBase * (uAmbient * sky + uSunCol * ndl);
+  vec3 albedo = uBaseColor * (uHasTex > 0.5 ? texture(uTex, vUv).rgb : vec3(1.0));
+  vec3 col = albedo * (uAmbient * sky + uSunCol * ndl);
   o = vec4(col * uHdr, 1.0);
 }
 """

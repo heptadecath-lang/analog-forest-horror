@@ -69,6 +69,99 @@ object GlbConvert {
         return out
     }
 
+    /**
+     * Bakes skinned primitives into model space with the file's node pose:
+     * vertex' = sum_k weight_k * (jointWorld_k * inverseBind_k) * vertex.
+     * This is what turns an FPS arms rig from its unposed bind mesh (fingers spread) into the
+     * authored grip pose. Unskinned primitives pass through unchanged. Pure logic, no GL.
+     */
+    fun bakeSkin(model: GlbModel): GlbModel {
+        if (model.skins.isEmpty() || model.prims.none { it.skin >= 0 }) return model
+        // joint matrices per skin, computed once: global joint transform * inverse bind
+        val jointMats = model.skins.map { skin ->
+            Array(skin.joints.size) { j ->
+                val world = model.nodeWorlds.getOrNull(skin.joints[j])
+                    ?: floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+                mul4(world, skin.inverseBind, j * 16)
+            }
+        }
+        val prims = model.prims.map { prim ->
+            val joints = prim.joints
+            val weights = prim.weights
+            if (prim.skin < 0 || joints == null || weights == null || prim.skin >= jointMats.size) {
+                prim
+            } else {
+                val mats = jointMats[prim.skin]
+                val n = prim.vertexCount
+                val pos = FloatArray(n * 3)
+                val nor = FloatArray(n * 3)
+                for (i in 0 until n) {
+                    var wSum = 0f
+                    for (k in 0 until 4) wSum += weights[i * 4 + k]
+                    if (wSum <= 1e-6f) wSum = 1f
+                    val x = prim.pos[i * 3]; val y = prim.pos[i * 3 + 1]; val z = prim.pos[i * 3 + 2]
+                    val nx = prim.nor[i * 3]; val ny = prim.nor[i * 3 + 1]; val nz = prim.nor[i * 3 + 2]
+                    var ox = 0f; var oy = 0f; var oz = 0f
+                    var onx = 0f; var ony = 0f; var onz = 0f
+                    for (k in 0 until 4) {
+                        val w = weights[i * 4 + k] / wSum
+                        if (w == 0f) continue
+                        val m = mats[joints[i * 4 + k].coerceIn(0, mats.size - 1)]
+                        ox += w * (m[0] * x + m[4] * y + m[8] * z + m[12])
+                        oy += w * (m[1] * x + m[5] * y + m[9] * z + m[13])
+                        oz += w * (m[2] * x + m[6] * y + m[10] * z + m[14])
+                        onx += w * (m[0] * nx + m[4] * ny + m[8] * nz)
+                        ony += w * (m[1] * nx + m[5] * ny + m[9] * nz)
+                        onz += w * (m[2] * nx + m[6] * ny + m[10] * nz)
+                    }
+                    pos[i * 3] = ox; pos[i * 3 + 1] = oy; pos[i * 3 + 2] = oz
+                    val l = sqrt(onx * onx + ony * ony + onz * onz)
+                    if (l > 1e-12f) { onx /= l; ony /= l; onz /= l } else { onx = 0f; ony = 1f; onz = 0f }
+                    nor[i * 3] = onx; nor[i * 3 + 1] = ony; nor[i * 3 + 2] = onz
+                }
+                GlbPrimitive(
+                    pos, nor, prim.uv, prim.idx, prim.color, prim.image,
+                    meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName
+                )
+            }
+        }
+        return GlbModel(prims, model.images, model.skins, model.nodeWorlds, model.nodeNames)
+    }
+
+    /**
+     * Keeps only the primitives [keep] accepts, bakes skinning, and prunes/remaps the image list
+     * to the textures the kept primitives actually use (so filtered-out parts upload nothing).
+     * This is how the FN pistol inside the FPS arms model is cut out in code at load time:
+     * keep the arms primitive, drop the gun primitive, no GLB editing needed.
+     */
+    fun select(model: GlbModel, keep: (GlbPrimitive) -> Boolean): GlbModel {
+        val baked = bakeSkin(model)
+        val kept = baked.prims.filter(keep)
+        val remap = HashMap<Int, Int>()
+        val images = ArrayList<ByteArray>()
+        val prims = kept.map { prim ->
+            val img = if (prim.image >= 0 && prim.image < baked.images.size) {
+                remap.getOrPut(prim.image) { images.add(baked.images[prim.image]); images.size - 1 }
+            } else -1
+            if (img == prim.image) prim else GlbPrimitive(
+                prim.pos, prim.nor, prim.uv, prim.idx, prim.color, img,
+                meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName
+            )
+        }
+        return GlbModel(prims, images)
+    }
+
+    /** Column-major 4x4 product a * b, where b starts at [bOff] in its array. */
+    private fun mul4(a: FloatArray, b: FloatArray, bOff: Int): FloatArray {
+        val o = FloatArray(16)
+        for (c in 0 until 4) for (r in 0 until 4) {
+            var sum = 0f
+            for (k in 0 until 4) sum += a[k * 4 + r] * b[bOff + c * 4 + k]
+            o[c * 4 + r] = sum
+        }
+        return o
+    }
+
     /** Bounding box of the model in its own (glTF) space, after node transforms. */
     fun bounds(model: GlbModel): FloatArray {
         val b = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)

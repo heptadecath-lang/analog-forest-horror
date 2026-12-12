@@ -56,10 +56,16 @@ class GlbRender private constructor(
          * so a broken model never stops the game.
          * @param textures false skips decoding the embedded images (keeps memory down for small props
          * drawn with [drawFlat]).
+         * @param prepare transforms the parsed model before chunking (skin baking, primitive
+         * filtering); [place] then receives the prepared model.
          */
-        fun load(ctx: Context, path: String, textures: Boolean = true, place: (GlbModel) -> FloatArray): GlbRender? = try {
+        fun load(
+            ctx: Context, path: String, textures: Boolean = true,
+            prepare: (GlbModel) -> GlbModel = { it },
+            place: (GlbModel) -> FloatArray
+        ): GlbRender? = try {
             val bytes = ctx.assets.open(path).use { it.readBytes() }
-            val model = Glb.parse(bytes)
+            val model = prepare(Glb.parse(bytes))
             val chunks = GlbConvert.toChunks(model, place(model))
             val tex = IntArray(model.images.size) { i ->
                 if (!textures || model.images[i].isEmpty()) 0 else uploadImage(model.images[i])

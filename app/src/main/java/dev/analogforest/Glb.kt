@@ -6,27 +6,51 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
- * One triangle primitive after node transforms are baked in (glTF model space).
- * pos/nor are xyz per vertex, uv is uv per vertex, idx indexes into them.
+ * One triangle primitive. Unskinned primitives have node transforms baked in (glTF model space).
+ * Skinned primitives keep their raw bind-pose vertices plus JOINTS_0/WEIGHTS_0; call
+ * [GlbConvert.bakeSkin] (or [GlbConvert.select]) before drawing them, otherwise they render as
+ * the unposed bind mesh. pos/nor are xyz per vertex, uv is uv per vertex, idx indexes into them.
  */
 class GlbPrimitive(
     val pos: FloatArray,
     val nor: FloatArray,
     val uv: FloatArray,
     val idx: IntArray,
-    val color: FloatArray,   // baseColorFactor, rgba
-    val image: Int           // glTF image index of baseColorTexture, -1 if none
+    val color: FloatArray,   // baseColorFactor / diffuseFactor, rgba
+    val image: Int,          // glTF image index of the diffuse texture, -1 if none
+    val meshName: String = "",
+    val materialName: String = "",
+    val nodeName: String = "",
+    val skin: Int = -1,
+    val joints: IntArray? = null,
+    val weights: FloatArray? = null
 ) {
     val vertexCount get() = pos.size / 3
 }
 
-/** images[i] holds the encoded bytes (PNG/JPEG) of glTF image i, empty when it is not embedded. */
-class GlbModel(val prims: List<GlbPrimitive>, val images: List<ByteArray>) {
+/** One glTF skin: joint node indices and their inverse bind matrices (column-major, 16 floats each). */
+class GlbSkin(val joints: IntArray, val inverseBind: FloatArray)
+
+/**
+ * images[i] holds the encoded bytes (PNG/JPEG) of glTF image i, empty when it is not embedded.
+ * nodeWorlds[i] is node i's global transform in the file's node pose (column-major), used for skinning.
+ */
+class GlbModel(
+    val prims: List<GlbPrimitive>,
+    val images: List<ByteArray>,
+    val skins: List<GlbSkin> = emptyList(),
+    val nodeWorlds: List<FloatArray> = emptyList(),
+    val nodeNames: List<String> = emptyList()
+) {
     val vertexCount: Int get() = prims.fold(0) { acc, p -> acc + p.vertexCount }
     val indexCount: Int get() = prims.fold(0) { acc, p -> acc + p.idx.size }
 }
 
-/** glTF 2.0 binary (.glb) loader. Skins are ignored: the mesh is loaded in its bind pose. */
+/**
+ * glTF 2.0 binary (.glb) loader. Unskinned meshes are baked into model space. Skinned meshes keep
+ * raw vertices and skin data so [GlbConvert] can bake the file's node pose (the authored grip pose
+ * of an FPS arms rig) instead of drawing the unposed bind mesh. Animations are not played.
+ */
 object Glb {
     private const val MAGIC = 0x46546C67            // "glTF"
     private const val CHUNK_JSON = 0x4E4F534A       // "JSON"
@@ -72,6 +96,7 @@ object Glb {
         private val materials = objs("materials")
         private val textures = objs("textures")
         private val images = objs("images")
+        private val skins = objs("skins")
 
         private fun objs(key: String): List<Map<String, Any?>> =
             (g[key] as? List<*>)?.map {
@@ -94,6 +119,7 @@ object Glb {
             "VEC2" -> 2
             "VEC3" -> 3
             "VEC4" -> 4
+            "MAT4" -> 16
             else -> throw IllegalArgumentException("unsupported accessor type $type")
         }
 
@@ -194,24 +220,53 @@ object Glb {
                 scenes.isNotEmpty() -> (scenes.getOrNull(sceneIdx)?.get("nodes") as? List<*>)?.map { (it as Number).toInt() } ?: emptyList()
                 else -> nodes.indices.toList()
             }
+            // global transform of every node (joints included), for skinning
+            val parentOf = IntArray(nodes.size) { -1 }
+            for (i in nodes.indices) {
+                (nodes[i]["children"] as? List<*>)?.forEach { parentOf[(it as Number).toInt()] = i }
+            }
+            val worlds = arrayOfNulls<FloatArray>(nodes.size)
+            fun worldOf(ni: Int, depth: Int): FloatArray {
+                require(depth < 64) { "node hierarchy deeper than 64" }
+                worlds[ni]?.let { return it }
+                val local = localMatrix(nodes[ni])
+                val p = parentOf[ni]
+                val w = if (p >= 0) mul4(worldOf(p, depth + 1), local) else local
+                worlds[ni] = w
+                return w
+            }
+            for (i in nodes.indices) worldOf(i, 0)
+
             val out = ArrayList<GlbPrimitive>()
-            fun visit(ni: Int, parent: FloatArray, depth: Int) {
+            fun visit(ni: Int, depth: Int) {
                 require(depth < 64) { "node hierarchy deeper than 64" }
                 require(ni in nodes.indices) { "node $ni out of range" }
                 val node = nodes[ni]
-                val world = mul4(parent, localMatrix(node))
                 val mi = int(node, "mesh", -1)
                 if (mi >= 0) {
                     val prims = meshes[mi]["primitives"] as? List<*> ?: emptyList<Any?>()
                     for (p in prims) {
                         @Suppress("UNCHECKED_CAST")
-                        addPrimitive(p as Map<String, Any?>, world, out)
+                        addPrimitive(
+                            p as Map<String, Any?>, worlds[ni]!!, out,
+                            meshName = meshes[mi]["name"] as? String ?: "",
+                            nodeName = node["name"] as? String ?: "",
+                            skin = int(node, "skin", -1)
+                        )
                     }
                 }
-                (node["children"] as? List<*>)?.forEach { visit((it as Number).toInt(), world, depth + 1) }
+                (node["children"] as? List<*>)?.forEach { visit((it as Number).toInt(), depth + 1) }
             }
-            for (r in roots) visit(r, IDENTITY, 0)
-            return GlbModel(out, imageBytes())
+            for (r in roots) visit(r, 0)
+            return GlbModel(out, imageBytes(), parseSkins(), worlds.map { it ?: IDENTITY }, nodes.map { it["name"] as? String ?: "" })
+        }
+
+        private fun parseSkins(): List<GlbSkin> = skins.map { sk ->
+            val joints = (sk["joints"] as? List<*>)?.map { (it as Number).toInt() } ?: emptyList()
+            val ibmAcc = int(sk, "inverseBindMatrices", -1)
+            val ibm = if (ibmAcc >= 0) readFloats(ibmAcc) else FloatArray(joints.size * 16) { if (it % 17 == 0) 1f else 0f }
+            require(ibm.size >= joints.size * 16) { "skin inverse bind matrices too short" }
+            GlbSkin(joints.toIntArray(), ibm)
         }
 
         private fun imageBytes(): List<ByteArray> = images.map { img ->
@@ -225,7 +280,10 @@ object Glb {
             }
         }
 
-        private fun addPrimitive(p: Map<String, Any?>, world: FloatArray, out: MutableList<GlbPrimitive>) {
+        private fun addPrimitive(
+            p: Map<String, Any?>, world: FloatArray, out: MutableList<GlbPrimitive>,
+            meshName: String, nodeName: String, skin: Int
+        ) {
             if (int(p, "mode", 4) != 4) return // triangles only
             val attrs = p["attributes"] as? Map<*, *> ?: throw IllegalArgumentException("primitive without attributes")
             val posAcc = (attrs["POSITION"] as? Number)?.toInt() ?: throw IllegalArgumentException("primitive without POSITION")
@@ -239,15 +297,45 @@ object Glb {
 
             val mat = (p["material"] as? Number)?.toInt()?.let { materials.getOrNull(it) }
             val pbr = mat?.get("pbrMetallicRoughness") as? Map<*, *>
-            val factor = (pbr?.get("baseColorFactor") as? List<*>)?.map { (it as Number).toFloat() }
+            // KHR_materials_pbrSpecularGlossiness (Sketchfab FPS arms): diffuseTexture is the albedo
+            val specGloss = (mat?.get("extensions") as? Map<*, *>)
+                ?.get("KHR_materials_pbrSpecularGlossiness") as? Map<*, *>
+            val factor = ((pbr?.get("baseColorFactor") ?: specGloss?.get("diffuseFactor")) as? List<*>)
+                ?.map { (it as Number).toFloat() }
             val color = if (factor != null && factor.size == 4) factor.toFloatArray() else floatArrayOf(1f, 1f, 1f, 1f)
-            val tex = (pbr?.get("baseColorTexture") as? Map<*, *>)?.get("index") as? Number
+            val tex = ((pbr?.get("baseColorTexture") ?: specGloss?.get("diffuseTexture")) as? Map<*, *>)
+                ?.get("index") as? Number
             val image = tex?.let { textures.getOrNull(it.toInt()) }?.let { int(it, "source", -1) } ?: -1
 
-            val wp = FloatArray(n * 3)
-            for (i in 0 until n) transformPoint(world, pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wp, i * 3)
-            val wn = if (nor != null && nor.size == n * 3) transformNormals(world, nor) else generateNormals(wp, idx)
-            out.add(GlbPrimitive(wp, wn, uv, idx, color, image))
+            val joints = (attrs["JOINTS_0"] as? Number)?.let { ja ->
+                val jf = readFloats(ja.toInt())
+                IntArray(jf.size) { jf[it].toInt() }
+            }
+            val weights = (attrs["WEIGHTS_0"] as? Number)?.let { readFloats(it.toInt()) }
+            val skinned = skin >= 0 && joints != null && weights != null &&
+                joints.size == n * 4 && weights.size == n * 4
+            val wp: FloatArray
+            val wn: FloatArray
+            if (skinned) {
+                // raw bind-pose vertices: GlbConvert.bakeSkin poses them with the joint matrices
+                wp = pos
+                wn = if (nor != null && nor.size == n * 3) nor else generateNormals(wp, idx)
+            } else {
+                wp = FloatArray(n * 3)
+                for (i in 0 until n) transformPoint(world, pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2], wp, i * 3)
+                wn = if (nor != null && nor.size == n * 3) transformNormals(world, nor) else generateNormals(wp, idx)
+            }
+            out.add(
+                GlbPrimitive(
+                    wp, wn, uv, idx, color, image,
+                    meshName = meshName,
+                    materialName = mat?.get("name") as? String ?: "",
+                    nodeName = nodeName,
+                    skin = if (skinned) skin else -1,
+                    joints = if (skinned) joints else null,
+                    weights = if (skinned) weights else null
+                )
+            )
         }
 
         private fun transformPoint(m: FloatArray, x: Float, y: Float, z: Float, o: FloatArray, at: Int) {
