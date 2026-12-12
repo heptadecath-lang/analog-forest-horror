@@ -1,0 +1,17 @@
+total 7312
+drwxr-xr-x 2 runner runner    4096 Dec 12 11:06 .
+drwxr-xr-x 3 runner runner    4096 Dec 12 11:06 ..
+-rw-r--r-- 1 runner runner       0 Dec 12 11:06 .gitkeep
+-rw-r--r-- 1 runner runner     368 Dec 12 11:06 CREDITS.md
+-rw-r--r-- 1 runner runner  659592 Dec 12 11:06 bark_diff.jpg
+-rw-r--r-- 1 runner runner 1015623 Dec 12 11:06 bark_nor.jpg
+-rw-r--r-- 1 runner runner  337946 Dec 12 11:06 bark_rough.jpg
+-rw-r--r-- 1 runner runner  716010 Dec 12 11:06 grass_diff.jpg
+-rw-r--r-- 1 runner runner  831959 Dec 12 11:06 grass_nor.jpg
+-rw-r--r-- 1 runner runner  335245 Dec 12 11:06 grass_rough.jpg
+-rw-r--r-- 1 runner runner  437891 Dec 12 11:06 ground_diff.jpg
+-rw-r--r-- 1 runner runner  577163 Dec 12 11:06 ground_nor.jpg
+-rw-r--r-- 1 runner runner  192523 Dec 12 11:06 ground_rough.jpg
+-rw-r--r-- 1 runner runner  527741 Dec 12 11:06 path_diff.jpg
+-rw-r--r-- 1 runner runner 1397011 Dec 12 11:06 path_nor.jpg
+-rw-r--r-- 1 runner runner  422119 Dec 12 11:06 path_rough.jpg

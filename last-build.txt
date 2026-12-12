@@ -1,0 +1,60 @@
+commit: 7ae54604c7028fdfabfb2cd1fd8c3f3e407c8065
+--- textures ---
+ground: 130 candidates: ['forest_leaves_02', 'forest_leaves_04', 'forrest_ground_01', 'brown_mud_leaves_01', 'forest_ground_04', 'coast_sand_rocks_02', 'bark_brown_02', 'rocks_ground_02']
+ground: USING forest_leaves_02
+path: 228 candidates: ['brown_mud_02', 'dirt_floor', 'rocky_trail', 'brown_mud', 'aerial_mud_1', 'brown_mud_leaves_01', 'concrete_floor_worn_001', 'wood_table_worn']
+path: USING brown_mud_02
+bark: 25 candidates: ['bark_brown_02', 'bark_brown_01', 'pine_bark', 'bark_willow_02', 'tree_bark_03', 'bark_willow', 'palm_tree_bark', 'sakura_bark']
+bark: USING bark_brown_02
+grass: 21 candidates: ['grass_path_2', 'grass_path_3', 'aerial_grass_rock', 'forrest_ground_03', 'rocky_terrain_02', 'coast_sand_rocks_02', 'brown_mud_leaves_01', 'forrest_ground_01']
+grass: USING grass_path_2
+--- apk ---
+total 32112
+drwxr-xr-x 2 runner runner     4096 Dec 12 11:07 .
+drwxr-xr-x 3 runner runner     4096 Dec 12 11:07 ..
+-rw-r--r-- 1 runner runner 32869788 Dec 12 11:07 app-debug.apk
+-rw-r--r-- 1 runner runner      400 Dec 12 11:07 output-metadata.json
+--- build errors ---
+--- shaders ---
+--- unit test failures ---
+--- tail ---
+> Task :app:compileDebugShaders NO-SOURCE
+> Task :app:generateDebugAssets UP-TO-DATE
+> Task :app:processDebugResources
+> Task :app:mergeDebugAssets
+> Task :app:desugarDebugFileDependencies
+> Task :app:mergeDebugStartupProfile
+> Task :app:mergeDebugJniLibFolders
+> Task :app:checkDebugDuplicateClasses
+> Task :app:mergeDebugNativeLibs NO-SOURCE
+> Task :app:mergeLibDexDebug
+> Task :app:stripDebugDebugSymbols NO-SOURCE
+> Task :app:compressDebugAssets
+> Task :app:validateSigningDebug
+> Task :app:writeDebugAppMetadata
+> Task :app:writeDebugSigningConfigVersions
+> Task :app:mergeExtDexDebug
+
+> Task :app:compileDebugKotlin
+w: file:///home/runner/work/analog-forest-horror/analog-forest-horror/app/src/main/java/dev/analogforest/AudioEngine.kt:44:23 Variable 'out' initializer is redundant
+w: file:///home/runner/work/analog-forest-horror/analog-forest-horror/app/src/main/java/dev/analogforest/SoldierRig.kt:211:27 Parameter 'time' is never used
+
+> Task :app:compileDebugJavaWithJavac NO-SOURCE
+> Task :app:bundleDebugClassesToCompileJar
+> Task :app:bundleDebugClassesToRuntimeJar
+> Task :app:processDebugJavaRes
+> Task :app:compileDebugUnitTestKotlin
+> Task :app:dexBuilderDebug
+> Task :app:compileDebugUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processDebugUnitTestJavaRes
+> Task :app:testDebugUnitTest
+> Task :app:mergeDebugGlobalSynthetics
+> Task :app:mergeProjectDexDebug
+> Task :app:mergeDebugJavaResource
+> Task :app:packageDebug
+> Task :app:createDebugApkListingFileRedirect
+> Task :app:assembleDebug
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_3-1797073617371.json
+
+BUILD SUCCESSFUL in 37s
+41 actionable tasks: 41 executed
