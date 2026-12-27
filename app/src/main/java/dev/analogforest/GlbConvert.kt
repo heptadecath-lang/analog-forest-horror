@@ -5,7 +5,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Engine-ready piece of a model: one MeshData (16-bit indices) plus its material. */
-class GlbChunk(val md: MeshData, val color: FloatArray, val image: Int)
+class GlbChunk(
+    val md: MeshData, val color: FloatArray, val image: Int,
+    val normalImage: Int = -1, val mrImage: Int = -1,
+    val roughness: Float = 1f, val metallic: Float = 0f
+)
 
 /** Pure Kotlin: turns a parsed GLB into MeshData chunks the engine draws. No GL, no Android. */
 object GlbConvert {
@@ -46,7 +50,7 @@ object GlbConvert {
                 var fresh = 0
                 for (c in corners) if (map[c] == -1) fresh++
                 if (md.vertexCount + fresh > MAX_VERTS) {
-                    out.add(GlbChunk(md, prim.color, prim.image))
+                    out.add(GlbChunk(md, prim.color, prim.image, prim.normalImage, prim.mrImage, prim.roughness, prim.metallic))
                     md = MeshData()
                     for (u in used) map[u] = -1
                     used.clear()
@@ -64,7 +68,29 @@ object GlbConvert {
                 md.tri(map[corners[0]], map[corners[1]], map[corners[2]])
                 t += 3
             }
-            if (!md.isEmpty()) out.add(GlbChunk(md, prim.color, prim.image))
+            if (!md.isEmpty()) out.add(GlbChunk(md, prim.color, prim.image, prim.normalImage, prim.mrImage, prim.roughness, prim.metallic))
+        }
+        return out
+    }
+
+    /**
+     * Merges chunks sharing image+base colour into as few MeshData as the
+     * 16-bit index limit allows. Static FPV assets (map: 305 prims, vehicles:
+     * 260 prims) would otherwise cost ~565 draw calls per frame.
+     */
+    fun mergeChunks(chunks: List<GlbChunk>): List<GlbChunk> {
+        val out = ArrayList<GlbChunk>()
+        val open = HashMap<String, GlbChunk>()
+        for (c in chunks) {
+            val key = "${c.image}|${c.normalImage}|${c.mrImage}|${c.roughness}|${c.metallic}|${c.color[0]}|${c.color[1]}|${c.color[2]}"
+            val cur = open[key]
+            if (cur != null && cur.md.vertexCount + c.md.vertexCount <= MAX_VERTS) {
+                cur.md.append(c.md)
+            } else {
+                val md = MeshData(); md.append(c.md)
+                val merged = GlbChunk(md, c.color, c.image, c.normalImage, c.mrImage, c.roughness, c.metallic)
+                out.add(merged); open[key] = merged
+            }
         }
         return out
     }
@@ -121,7 +147,9 @@ object GlbConvert {
                 }
                 GlbPrimitive(
                     pos, nor, prim.uv, prim.idx, prim.color, prim.image,
-                    meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName
+                    normalImage = prim.normalImage, mrImage = prim.mrImage,
+                    roughness = prim.roughness, metallic = prim.metallic,
+                    meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName, nodePath = prim.nodePath
                 )
             }
         }
@@ -139,13 +167,18 @@ object GlbConvert {
         val kept = baked.prims.filter(keep)
         val remap = HashMap<Int, Int>()
         val images = ArrayList<ByteArray>()
+        fun remapImg(i: Int) = if (i >= 0 && i < baked.images.size) {
+            remap.getOrPut(i) { images.add(baked.images[i]); images.size - 1 }
+        } else -1
         val prims = kept.map { prim ->
-            val img = if (prim.image >= 0 && prim.image < baked.images.size) {
-                remap.getOrPut(prim.image) { images.add(baked.images[prim.image]); images.size - 1 }
-            } else -1
-            if (img == prim.image) prim else GlbPrimitive(
+            val img = remapImg(prim.image)
+            val nImg = remapImg(prim.normalImage)
+            val mrImg = remapImg(prim.mrImage)
+            if (img == prim.image && nImg == prim.normalImage && mrImg == prim.mrImage) prim else GlbPrimitive(
                 prim.pos, prim.nor, prim.uv, prim.idx, prim.color, img,
-                meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName
+                normalImage = nImg, mrImage = mrImg,
+                roughness = prim.roughness, metallic = prim.metallic,
+                meshName = prim.meshName, materialName = prim.materialName, nodeName = prim.nodeName, nodePath = prim.nodePath
             )
         }
         return GlbModel(prims, images)

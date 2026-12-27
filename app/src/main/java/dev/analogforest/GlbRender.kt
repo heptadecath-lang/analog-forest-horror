@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.util.Log
+import fpvlight.MaterialRules
+import fpvlight.SceneLighting
 
 /**
  * GPU side of an imported GLB model: one GpuMesh per chunk, one texture per embedded image.
@@ -15,15 +17,28 @@ class GlbRender private constructor(
     private val meshes: List<GpuMesh>,
     private val tex: IntArray
 ) {
-    /** Lit pass: sets the base colour and texture of each chunk, then draws it. */
-    fun draw(p: Prog) {
+    /**
+     * Lit pass: base colour (unit 0), normal map (unit 1), metallic-roughness
+     * (unit 2, G=roughness B=metallic) per chunk. [contactAO] 1 darkens low
+     * fragments of a vehicle towards the ground it stands on.
+     */
+    fun draw(p: Prog, contactAO: Float = 0f) {
+        p.f("uContactAO", contactAO)
         for (i in chunks.indices) {
             val c = chunks[i]
-            val id = if (c.image >= 0 && c.image < tex.size) tex[c.image] else 0
+            fun texId(img: Int) = if (img >= 0 && img < tex.size) tex[img] else 0
+            val id = texId(c.image); val nId = texId(c.normalImage); val mrId = texId(c.mrImage)
             p.f3("uBaseColor", c.color[0], c.color[1], c.color[2])
             p.f("uHasTex", if (id != 0) 1f else 0f)
+            p.f("uHasNor", if (nId != 0) 1f else 0f)
+            p.f("uHasMR", if (mrId != 0) 1f else 0f)
+            p.f("uRough", c.roughness); p.f("uMetal", c.metallic)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, nId)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mrId)
             meshes[i].draw()
         }
     }
@@ -38,6 +53,32 @@ class GlbRender private constructor(
             val c = chunks[i]
             if (c.image >= 0) p.f3("uBaseColor", TEXTURED_FALLBACK, TEXTURED_FALLBACK, TEXTURED_FALLBACK + 0.02f)
             else p.f3("uBaseColor", c.color[0], c.color[1], c.color[2])
+            meshes[i].draw()
+        }
+    }
+
+    fun firstTex(): Int = tex.firstOrNull { it != 0 } ?: 0
+
+    /** Sonnet fpvlight ground pass: map chunks, chunk texture on unit 0. */
+    fun drawGround(light: SceneLighting) {
+        for (i in chunks.indices) {
+            val c = chunks[i]
+            val id = if (c.image >= 0 && c.image < tex.size) tex[c.image] else 0
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id)
+            meshes[i].draw()
+        }
+    }
+
+    /** Sonnet fpvlight armor pass: MaterialRules per chunk (merged chunks have no material name). */
+    fun drawArmor(light: SceneLighting) {
+        for (i in chunks.indices) {
+            val c = chunks[i]
+            fun texId(img: Int) = if (img >= 0 && img < tex.size) tex[img] else 0
+            val mat = MaterialRules.build("armor", texId(c.image), texId(c.normalImage), texId(c.mrImage),
+                floatArrayOf(c.color[0], c.color[1], c.color[2], 1f), c.roughness, c.metallic,
+                "OPAQUE", 0f, 1f)
+            light.setMaterial(mat)
             meshes[i].draw()
         }
     }
@@ -66,7 +107,7 @@ class GlbRender private constructor(
         ): GlbRender? = try {
             val bytes = ctx.assets.open(path).use { it.readBytes() }
             val model = prepare(Glb.parse(bytes))
-            val chunks = GlbConvert.toChunks(model, place(model))
+            val chunks = GlbConvert.mergeChunks(GlbConvert.toChunks(model, place(model)))
             val tex = IntArray(model.images.size) { i ->
                 if (!textures || model.images[i].isEmpty()) 0 else uploadImage(model.images[i])
             }

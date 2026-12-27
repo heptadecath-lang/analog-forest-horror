@@ -21,6 +21,11 @@ class GlbPrimitive(
     val meshName: String = "",
     val materialName: String = "",
     val nodeName: String = "",
+    val nodePath: String = "",   // full ancestor chain, e.g. .../Tourelle_01_61/Object_54
+    val normalImage: Int = -1,   // glTF image index of the tangent-space normal map, -1 if none
+    val mrImage: Int = -1,       // metallic-roughness texture (G=roughness, B=metallic), -1 if none
+    val roughness: Float = 1f,   // pbrMetallicRoughness.roughnessFactor
+    val metallic: Float = 0f,    // pbrMetallicRoughness.metallicFactor
     val skin: Int = -1,
     val joints: IntArray? = null,
     val weights: FloatArray? = null
@@ -238,10 +243,11 @@ object Glb {
             for (i in nodes.indices) worldOf(i, 0)
 
             val out = ArrayList<GlbPrimitive>()
-            fun visit(ni: Int, depth: Int) {
+            fun visit(ni: Int, depth: Int, path: String = "") {
                 require(depth < 64) { "node hierarchy deeper than 64" }
                 require(ni in nodes.indices) { "node $ni out of range" }
                 val node = nodes[ni]
+                val myPath = if (path.isEmpty()) (node["name"] as? String ?: "") else path + "/" + (node["name"] as? String ?: "")
                 val mi = int(node, "mesh", -1)
                 if (mi >= 0) {
                     val prims = meshes[mi]["primitives"] as? List<*> ?: emptyList<Any?>()
@@ -251,11 +257,12 @@ object Glb {
                             p as Map<String, Any?>, worlds[ni]!!, out,
                             meshName = meshes[mi]["name"] as? String ?: "",
                             nodeName = node["name"] as? String ?: "",
+                            nodePath = myPath,
                             skin = int(node, "skin", -1)
                         )
                     }
                 }
-                (node["children"] as? List<*>)?.forEach { visit((it as Number).toInt(), depth + 1) }
+                (node["children"] as? List<*>)?.forEach { visit((it as Number).toInt(), depth + 1, myPath) }
             }
             for (r in roots) visit(r, 0)
             return GlbModel(out, imageBytes(), parseSkins(), worlds.map { it ?: IDENTITY }, nodes.map { it["name"] as? String ?: "" })
@@ -282,7 +289,7 @@ object Glb {
 
         private fun addPrimitive(
             p: Map<String, Any?>, world: FloatArray, out: MutableList<GlbPrimitive>,
-            meshName: String, nodeName: String, skin: Int
+            meshName: String, nodeName: String, nodePath: String, skin: Int
         ) {
             if (int(p, "mode", 4) != 4) return // triangles only
             val attrs = p["attributes"] as? Map<*, *> ?: throw IllegalArgumentException("primitive without attributes")
@@ -306,6 +313,16 @@ object Glb {
             val tex = ((pbr?.get("baseColorTexture") ?: specGloss?.get("diffuseTexture")) as? Map<*, *>)
                 ?.get("index") as? Number
             val image = tex?.let { textures.getOrNull(it.toInt()) }?.let { int(it, "source", -1) } ?: -1
+            fun texImage(info: Any?): Int {
+                val texIdx = (info as? Map<*, *>)?.get("index") as? Number ?: return -1
+                return textures.getOrNull(texIdx.toInt())?.let { int(it, "source", -1) } ?: -1
+            }
+            val normalImage = texImage(mat?.get("normalTexture"))
+            val mrImage = texImage(pbr?.get("metallicRoughnessTexture"))
+            val roughness = (pbr?.get("roughnessFactor") as? Number)?.toFloat() ?: 1f
+            // glTF default metallicFactor is 1, but only meaningful with an MR texture;
+            // untextured Sketchfab armour without the factor is painted metal, not bare metal
+            val metallic = (pbr?.get("metallicFactor") as? Number)?.toFloat() ?: if (mrImage >= 0) 1f else 0f
 
             val joints = (attrs["JOINTS_0"] as? Number)?.let { ja ->
                 val jf = readFloats(ja.toInt())
@@ -328,9 +345,12 @@ object Glb {
             out.add(
                 GlbPrimitive(
                     wp, wn, uv, idx, color, image,
+                    normalImage = normalImage, mrImage = mrImage,
+                    roughness = roughness, metallic = metallic,
                     meshName = meshName,
                     materialName = mat?.get("name") as? String ?: "",
                     nodeName = nodeName,
+                    nodePath = nodePath,
                     skin = if (skinned) skin else -1,
                     joints = if (skinned) joints else null,
                     weights = if (skinned) weights else null

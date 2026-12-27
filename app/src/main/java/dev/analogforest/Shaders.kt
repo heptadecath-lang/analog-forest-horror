@@ -16,6 +16,7 @@ layout(location=3) in vec4 aInst;
 layout(location=4) in vec2 aInst2;
 #endif
 uniform mat4 uVP;
+uniform mat4 uModel;   // per-object transform (turret toss); identity for baked world geometry
 uniform mat4 uLightVP;
 uniform float uTime;
 uniform float uSway;
@@ -42,6 +43,8 @@ void main(){
   n = vec3(c * n.x + s * n.z, n.y, -s * n.x + c * n.z);
   p += aInst.xyz;
 #endif
+  p = (uModel * vec4(p, 1.0)).xyz;
+  n = normalize(mat3(uModel) * n);
   vWorld = p;
   vNor = n;
   vUv = aUv;
@@ -104,7 +107,37 @@ uniform vec3 uSunCol;    // direct sun colour and intensity (warm, ~5500 K)
 uniform float uWet;      // how wet everything is, 0..1
 uniform vec3 uBaseColor; // imported GLB model: base colour factor
 uniform float uHasTex;   // 1 when the model's base colour texture is bound on unit 0
+uniform float uHasNor;   // 1 when a tangent-space normal map is bound on unit 1 (uNorA)
+uniform float uHasMR;    // 1 when a metallic-roughness texture is bound on unit 2 (uAlbB, G=rough B=metal)
+uniform float uRough;    // material roughnessFactor
+uniform float uMetal;    // material metallicFactor
+uniform float uContactAO; // 1 for vehicles: darken fragments near the ground they stand on
 uniform float uTime;
+// Explosion dynamic light for FS_LIT (paste into the lit shader).
+// Uniforms fed from ExplosionSystem after update():
+//   uniform vec3  uExplLightPos;       // explosion.lightPos
+//   uniform vec3  uExplLightColor;     // explosion.lightColor (phase temp)
+//   uniform float uExplLightIntensity; // explosion.lightIntensity (HDR)
+//   uniform float uExplLightRadius;    // explosion.lightRadius (meters)
+// No shadow map for this light in v1: distance falloff + NdotL only.
+// Smoke darkening under the column is faked by the scorch/dust layer;
+// real smoke shadowing needs a density pass — out of Adreno budget v1.
+uniform vec3 uExplLightPos;
+uniform vec3 uExplLightColor;
+uniform float uExplLightIntensity;
+uniform float uExplLightRadius;
+
+vec3 explosionLight(vec3 worldPos, vec3 normal, vec3 albedo) {
+    vec3 toLight = uExplLightPos - worldPos;
+    float d = length(toLight);
+    vec3 L = toLight / max(d, 0.001);
+    float att = uExplLightIntensity /
+        (1.0 + (d / uExplLightRadius) * (d / uExplLightRadius));
+    float ndl = max(dot(normal, L), 0.0);
+    // wrap term so ground/vehicle sides facing away still catch firelight
+    float wrap = clamp((dot(normal, L) + 0.55) / 1.55, 0.0, 1.0);
+    return albedo * uExplLightColor * att * (ndl * 0.75 + wrap * 0.45);
+}
 
 const float PI = 3.14159265;
 
@@ -139,8 +172,8 @@ vec3 perturb(vec3 N, vec3 p, vec2 uv, vec3 tn){
 float sunShadow(vec4 ls){
   vec3 sp = ls.xyz / ls.w * 0.5 + 0.5;
   if (sp.x < 0.0 || sp.x > 1.0 || sp.y < 0.0 || sp.y > 1.0 || sp.z > 1.0) return 1.0;
-  // 1.5 texel radius: soft penumbra edges without losing the shape of the shadow
-  vec2 o = vec2(uShadowTexel * 1.5);
+  // 1.8 texel radius (~13 cm at 55 m half-extent): soft penumbra, shadow shape kept
+  vec2 o = vec2(uShadowTexel * 1.8);
   float z = sp.z - 0.0004;
   float sum = texture(uShadow, vec3(sp.xy + vec2(-o.x, -o.y), z));
   sum += texture(uShadow, vec3(sp.xy + vec2( o.x, -o.y), z));
@@ -246,11 +279,28 @@ void main(){
   snowAmt = ts;
   rough = mix(rough, 0.95, ts);
 #elif defined(MODE_MODEL)
-  // imported model (GLB): base colour factor times its base colour texture when it has one
+  // imported model (GLB): base colour factor times its base colour texture when it has one.
+  // Normal map (unit 1) through the same derivative TBN as bark/terrain: panel lines,
+  // ERA blocks, road ruts and grass relief catch the sun instead of reading flat.
   vec3 texCol = uHasTex > 0.5 ? texture(uAlbA, vUv).rgb : vec3(1.0);
   albedo = texCol * uBaseColor;
-  rough = 0.6;
+  rough = uRough;
+  metal = uMetal;
+  if (uHasMR > 0.5) {
+    vec3 mr = texture(uAlbB, vUv).rgb;   // linear data, no sRGB decode
+    rough *= mr.g;
+    metal *= mr.b;
+  }
+  // Sketchfab armour ships roughness ~0.92 (near-matte); painted metal in sun
+  // still throws a broad sheen, so pull the top end down, keep the ordering.
+  rough = clamp(rough * 0.82, 0.32, 0.96);
   N = Ng;
+  if (uHasNor > 0.5) {
+    vec3 tn = texture(uNorA, vUv).xyz * 2.0 - 1.0;
+    N = perturb(Ng, vWorld, vUv, tn);
+    // crevices of the normal map (panel gaps, rut bottoms) sit in their own shade
+    albedo *= 0.78 + 0.22 * clamp(tn.z, 0.0, 1.0);
+  }
 #else
   vec4 lf = texture(uAlbA, vUv);
   if (lf.a < 0.5) discard;
@@ -264,26 +314,63 @@ void main(){
   snowAmt = fs;
   rough = 0.95;
 #endif
+  // photo textures are sRGB; lighting/post work in linear. Without this decode
+  // albedo was treated as linear and the post gamma washed the scene out.
+  albedo = pow(max(albedo, vec3(0.0)), vec3(2.2));
   vec3 V = normalize(uCam - vWorld);
-  // UE5-style overcast: hemisphere gradient, not one flat sky colour.
-  vec3 skyZen = vec3(0.30, 0.50, 0.86);   // clear blue overhead: the cool fill light
-  vec3 skyHor = vec3(0.74, 0.82, 0.92);   // pale haze at the horizon
-  vec3 skyCol = mix(skyHor, skyZen, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+  // Clear-day light rig (FPV refs): one strong warm sun, blue sky fill from
+  // above, warm dirt/grass bounce from below. Sun:sky ratio ~4:1, so cast
+  // shadows read dark blue-grey against sunlit ground instead of flat grey.
+  vec3 skyZen = vec3(0.20, 0.38, 0.78);   // clear blue overhead
+  vec3 skyHor = vec3(0.62, 0.72, 0.86);   // pale haze at the horizon
+  vec3 gndCol = vec3(0.36, 0.32, 0.21);   // bounce off dry dirt and grass
+  float hemiT = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  vec3 hemi = mix(gndCol, mix(skyHor, skyZen, hemiT), hemiT);
+  vec3 skyCol = mix(skyHor, skyZen, hemiT);
   // cheap hemisphere AO: up-facing surfaces get full light, undersides and
   // contact areas (trench floor, under trees) are darkened.
 #if defined(MODE_TRENCH) || defined(MODE_BARK)
-  // contact darkening: trench walls and logs fall into their own shadow
-  float ao = 0.50 + 0.50 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  float ao = 0.50 + 0.50 * hemiT;
 #else
-  float ao = 0.70 + 0.30 * clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+  float ao = 0.68 + 0.32 * hemiT;
 #endif
-  vec3 col = albedo * uAmbient * skyCol;
-  col += albedo * uSky * max(N.y, 0.0) * skyCol;
-  col *= ao;
-  // direct sun: warm key light from uSunDir, the sky above is the cool fill
+#ifdef MODE_MODEL
+  // contact darkening: hull bottom, tracks and wheels sink into the ground
+  // shadow instead of floating on a bright road (uContactAO=1 for vehicles)
+  ao *= mix(1.0, mix(0.42, 1.0, smoothstep(0.0, 1.5, vWorld.y)), uContactAO);
+#endif
+  vec3 diffuse = albedo * (1.0 - metal);
+  vec3 col = diffuse * hemi * uAmbient * ao;
+  // direct sun: warm key light; shadowed pixels keep only the hemisphere fill
   float ndl = max(dot(N, uSunDir), 0.0);
   float sh = sunShadow(vLS);
-  col += albedo * uSunCol * ndl * sh;
+  col += diffuse * uSunCol * ndl * sh;
+  // sun specular (GGX): painted armour, glass and wet dirt throw a highlight;
+  // without it every surface was matte and the scene read as clay
+  {
+    float ndv = max(dot(N, V), 0.001);
+    vec3 H = normalize(uSunDir + V);
+    float ndh = max(dot(N, H), 0.0);
+    float a = rough * rough;
+    float a2 = a * a;
+    float den = ndh * ndh * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * den * den);
+    float k = a * 0.5;
+    float G = (ndl / (ndl * (1.0 - k) + k + 0.001)) * (ndv / (ndv * (1.0 - k) + k + 0.001));
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+    vec3 spec = uSunCol * (D * G * F / max(4.0 * ndv * ndl, 0.001)) * ndl * sh;
+    col += min(spec, vec3(3.0));
+    // sky reflection: fresnel-weighted environment sheen, kills the clay look
+    // on hull sides facing the camera; rough surfaces barely reflect
+    vec3 Rr = reflect(-V, N);
+    vec3 envCol = mix(gndCol, mix(skyHor, skyZen, clamp(Rr.y, 0.0, 1.0)), clamp(Rr.y * 0.5 + 0.5, 0.0, 1.0));
+    vec3 Fe = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
+    col += Fe * envCol * uSky * min((1.0 - rough) * (1.0 - rough) * 1.6, 1.0) * ao;
+  }
+  // explosion light (Cosmo v3): phase-temperature point light, wrap term,
+  // no shadow map (budget) — ground and hull sides catch the firelight
+  if (uExplLightIntensity > 0.001) col += explosionLight(vWorld, N, diffuse);
   // snow in the cast shadow goes cold blue: the blue sky fills it, the lit snow stays neutral white
   col += albedo * snowAmt * (1.0 - sh) * max(N.y, 0.0) * vec3(0.30, 0.42, 0.62) * 0.10;
   // cold bounce from the snow below: vertical surfaces pick up light
@@ -304,8 +391,7 @@ void main(){
   col += vec3(0.55, 0.60, 0.68) * pow(1.0 - nvE, 3.0) * 0.05 * (0.3 + snowAmt);
   // faint sky mirrored in puddles and metal, strongest at grazing angles
   float frE = 0.02 + 0.98 * pow(1.0 - nvE, 5.0);
-  col += (puddle + 0.4 * metal) * frE * skyCol * uSky * 0.6;
-  col += metal * albedo * uSky * 0.5 * skyCol;
+  col += puddle * frE * skyCol * uSky * 0.8;
 #ifdef MODE_FOLIAGE
   // translucent leaves: sky light wraps through the foliage, greenish.
   float wrap = pow(clamp((N.y + 0.6) / 1.6, 0.0, 1.0), 2.0);
@@ -325,7 +411,7 @@ void main(){
 }
 """
 
-    /** Camera model: soft lens, chromatic aberration, tonemap, grade, grain, vignette, glitch, OSD overlay. */
+    /** Camera model: soft lens, chromatic aberration, tonemap, grade, grain, analog pixelation, glitch, OSD overlay. No vignette (FPV). */
     val FS_POST = FS_HEAD + """
 in vec2 vUv;
 out vec4 o;
@@ -345,6 +431,8 @@ uniform float uGlitchSeed;
 uniform float uShake;
 uniform float uBlink;
 uniform float uFisheye;
+uniform float uNoise;   // analog FPV link noise 0..1
+uniform float uThrottle; // 0..1 motor load: prop blur density
 
 float hash12(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 
@@ -359,7 +447,9 @@ float vnz(vec2 p){
 vec3 bloomTap(vec3 c){
   vec3 v = c * uInvHdr;
   float l = dot(v, vec3(0.2126, 0.7152, 0.0722));
-  return v * smoothstep(0.45, 1.0, l);
+  // sunlit ground now reaches ~0.5 linear; only sky-bright and explosion
+  // pixels should bloom, not the whole road
+  return v * smoothstep(0.85, 1.9, l);
 }
 
 void main(){
@@ -383,6 +473,10 @@ void main(){
     }
     uv.y += uGlitch * 0.004 * sin(uTime * 90.0);
   }
+  // analog FPV pixelation (Harry refs): effective res ~1/3, blocky sampling
+  // of the scene only; OSD/props drawn later from vUv stay readable
+  vec2 pixGrid = max(uRes / 3.0, vec2(160.0, 90.0));
+  uv = (floor(uv * pixGrid) + 0.5) / pixGrid;
   vec2 dir = uv - 0.5;
   float ca = 0.0004 + 0.0035 * r2 * r2 + uGlitch * 0.006;   // bodycam: CA only at the rim
   vec2 px = 1.15 / uRes;
@@ -450,26 +544,37 @@ void main(){
   // depth fog: distant geometry fades into the horizon haze, not into black.
   // Thicker close to the ground (cold ground mist); uFog itself is the base density.
   float wy = w.y / w.w;
-  float dens = uFog * (1.0 + 0.8 * exp(-0.6 * max(wy, 0.0)));
+  float dens = uFog * (1.0 + 0.3 * exp(-0.6 * max(wy, 0.0)));
   float T = exp(-dens * dist);
-  vec3 haze = vec3(0.74, 0.82, 0.92);   // same pale horizon as the sky below
+  // HDR haze/sky (pre-tonemap): analog FPV refs blow the horizon to near
+  // white while the zenith stays blue; fogged ground must land on the same
+  // horizon colour or the road edge draws a line against the sky
+  vec3 haze = vec3(1.35, 1.55, 1.85);
   vec3 col = mix(haze, sc, T);
-  // overcast sky: bright haze at the horizon, darker cold zenith above
-  if (d >= 0.99999) col = mix(vec3(0.74, 0.82, 0.92), vec3(0.30, 0.50, 0.86), smoothstep(0.0, 0.75, uv.y));
+  if (d >= 0.99999) {
+    vec3 ray = normalize(w.xyz / w.w - uCam);
+    col = mix(haze, vec3(0.10, 0.35, 1.30), smoothstep(0.0, 0.45, ray.y));   // saturated: ACES+gamma wash it back to analog blue
+  }
 
   col *= uExposure;
   // exposure breathing: the auto-exposure of a body camera drifts about 1% (uExposure is unchanged)
   col *= 1.0 + 0.006 * sin(uTime * 2.3) + 0.004 * (hash12(vec2(floor(uTime * 6.0), 1.0)) - 0.5);
+  // Sonnet: keep warm HDR (fire) saturated through ACES; base grade stays 0.94 after
+  float peakW = max(col.r, max(col.g, col.b));
+  float warmW = smoothstep(0.5, 0.8, (col.r - col.b) / max(peakW, 1e-4));
+  float keepW = smoothstep(1.2, 2.8, peakW) * warmW;
+  float lumaW = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = mix(vec3(lumaW), col, mix(1.0, 1.30, keepW));
   col = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
   // UE5-like contrast: crush the blacks slightly, highlights stay unclipped
   col = clamp((col - 0.012) / 0.988, 0.0, 1.0);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
   // muted colour: a little less saturation than the cold grade used to have
-  col = mix(vec3(luma), col, 0.70);
+  col = mix(vec3(luma), col, 0.94);   // FPV grade: analog cam, slightly washed (refs), sun contrast carries the colour
   // warm grade, as in the Unrecord references: neutral-cool shadows, warm highlights, a slightly warm overall
   float hiT = smoothstep(0.35, 0.9, luma);
-  col *= mix(vec3(0.95, 0.98, 1.00), vec3(1.08, 1.02, 0.90), hiT);
-  col *= vec3(1.03, 1.00, 0.94);
+  col *= mix(vec3(0.96, 0.99, 1.00), vec3(1.05, 1.01, 0.93), hiT);
+  col *= vec3(1.01, 1.00, 0.97);
   // filmic shoulder: highlights above 0.8 roll off softly instead of clipping flat
   vec3 hiK = max(col - 0.8, vec3(0.0));
   col = min(col, vec3(0.8)) + 0.2 * (1.0 - exp(-hiK / 0.2));
@@ -485,13 +590,16 @@ void main(){
   col += gn * 0.05 * dark;
   col += (vec3(hash12(gp + fr * 3.3), hash12(gp + fr * 7.7), hash12(gp + fr * 9.1)) - 0.5) * 0.008 * dark;
   col += gn * 0.004;   // a whisper of sensor grain everywhere
+  // analog FPV link: luma snow + rolling bar, scaled by uNoise (range/glitch)
+  col += gn * 0.055 * uNoise;
+  col += (hash12(vec2(floor(uv.y * 180.0), fr)) - 0.5) * 0.05 * uNoise;
+  float bar = smoothstep(0.06, 0.0, abs(fract(uv.y - uTime * 0.07) - 0.5) - 0.42);
+  col *= 1.0 - bar * 0.10 * uNoise;
   col += (hash12(gp * 0.73 + fr * 2.9) - 0.5) * vec3(0.002, -0.0015, 0.0025);   // faint chroma noise
   vec2 blk = floor(gl_FragCoord.xy / 16.0);
   col += (hash12(blk + floor(uTime * 8.0)) - 0.5) * 0.003 * dark;
 
-  // lens vignette: stronger than before, the frame falls off towards the corners
-  float vig = smoothstep(0.3, 1.05, sqrt(r2));
-  col *= (1.0 - vig * 0.85) * mix(vec3(1.0), vec3(0.97, 0.98, 1.02), vig);
+  // vignette removed (Harry): FPV refs have flat corners, no lens falloff
   // very faint lens dirt, fixed to the lens (uses pre-fisheye vUv)
   col *= 0.98 + 0.02 * hash12(floor(vUv * vec2(18.0, 10.0)) + floor(uTime * 0.5));
 
@@ -500,15 +608,33 @@ void main(){
     if (hash12(vec2(floor(uv.y * 240.0), floor(uTime * 30.0))) > 0.985) col += 0.15 * uGlitch;
   }
 
+  // FPV airframe in frame (refs: black blurred prop blades at both sides,
+  // dark nose cone bottom-centre). Drawn in screen space, under the OSD.
+  {
+    vec2 q = vUv;
+    float flick = 0.75 + 0.25 * hash12(vec2(floor(uTime * 60.0), 3.0));
+    float propA = (0.25 + 0.55 * uThrottle) * flick;
+    // left/right prop discs: thin tapered ellipses, tips reaching ~30% width
+    for (int i = 0; i < 2; i++) {
+      float side = i == 0 ? 0.0 : 1.0;
+      vec2 c = vec2(mix(0.02, 0.98, side), 0.60);
+      vec2 d = (q - c) * vec2(1.0 / 0.30, 1.0 / 0.035);
+      float blade = 1.0 - smoothstep(0.55, 1.0, length(d));
+      // blade sweep streaks inside the disc
+      float streak = 0.7 + 0.3 * sin(atan(q.y - c.y, (q.x - c.x) * uAspect) * 3.0 + uTime * 90.0);
+      col = mix(col, vec3(0.02), blade * propA * streak);
+    }
+    // nose cone: dark rounded body bottom-centre, soft top highlight
+    vec2 nd = (q - vec2(0.5, -0.10)) * vec2(1.0 / 0.105, 1.0 / 0.24);
+    float nose = 1.0 - smoothstep(0.82, 1.0, length(nd));
+    float nHi = smoothstep(0.16, 0.02, abs(q.x - 0.5)) * smoothstep(-0.02, 0.14, q.y);
+    col = mix(col, vec3(0.05) + vec3(0.10) * nHi, nose * 0.92);
+  }
+  // OSD on top, unpixelated: Betaflight text stays readable
   vec4 ov = texture(uOverlay, vec2(vUv.x + 0.0006 * sin(uTime * 40.0), 1.0 - vUv.y));
   float ba = (ov.r > ov.g * 2.5 + 0.05) ? uBlink : 1.0;
   col = col * (1.0 - ov.a * ba) + ov.rgb * ba * (0.82 + 0.12 * gn);
 
-  // circular lens mask: the picture is an oval inside the frame. Outside it the image is not cut to
-  // black but dimmed to about a third, so the edge reads as a translucent lens rim.
-  float ell = length(vec2((vUv.x - 0.5) * 1.9, (vUv.y - 0.5) * 2.0));
-  float lens = 1.0 - smoothstep(0.96, 1.04, ell);
-  col *= mix(0.35, 1.0, lens);
 
   o = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

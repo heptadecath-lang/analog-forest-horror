@@ -9,190 +9,219 @@ import android.util.Log
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.*
+import fpvlight.SceneLighting
 
+/**
+ * FPV drone renderer v1 (branch fpv-drone): dirt-road map + 5 target
+ * vehicles (GLB, MODE_MODEL) + Cosmo's ExplosionSystem, in the existing
+ * HDR scene FBO / post pipeline. The analog-forest world (terrain, trees,
+ * trench, viewmodel, snow) is not drawn on this branch.
+ */
 class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfaceView.Renderer {
 
     private class Fbo(val fbo: Int, val color: Int, val depth: Int, val w: Int, val h: Int)
+    private class Vehicle(
+        val params: VehicleExplosionParams, val x: Float, val z: Float,
+        val render: GlbRender?,
+        val turret: GlbRender? = null,   // T-72 only: Tourelle_* subtree, tossed on ammo cook-off
+    ) {
+        // turret ballistic state (world, metres); inactive until onTurretEvent
+        var turretFlying = false
+        var tx = 0f; var ty = 0f; var tz = 0f
+        var tvx = 0f; var tvy = 0f; var tvz = 0f
+        var tSpin = 0f; var tAngle = 0f; var tRestY = 0f
+    }
 
-    // programs
-    private lateinit var pTerrain: Prog
-    private lateinit var pBark: Prog
-    private lateinit var pFoliage: Prog
-    private lateinit var pTrench: Prog
-    private lateinit var pSnow: Prog
+    private lateinit var light: SceneLighting
+    private lateinit var pModel: Prog
     private lateinit var pPost: Prog
+    private lateinit var pShadowSolid: Prog
+    private var map: GlbRender? = null
+    private val vehicles = ArrayList<Vehicle>()
+    private val explosion = ExplosionSystem()
 
-    // geometry
-    private lateinit var terrain: GpuMesh
-    private val trunkMesh = arrayOfNulls<GpuMesh>(5)
-    private val leafMesh = arrayOfNulls<GpuMesh>(5)
-    private lateinit var bushMesh: GpuMesh
-    private val trenchMesh = arrayOfNulls<GpuMesh>(Trench.MATS)
-    private lateinit var fallenMesh: GpuMesh
-    private val treeMain = arrayOfNulls<InstBuf>(5)
-    private lateinit var bushMain: InstBuf
-    private var emptyVao = 0
-    private var snowVao = 0
-    private val snowCount = 600
-
-    // textures
-    private var groundA = 0; private var groundN = 0
-    private var pathA = 0; private var pathN = 0
-    private var barkA = 0; private var barkN = 0
-    private var grassA = 0; private var grassN = 0; private var hasGrass = false
-    private var leafTex = 0
-
-    // shadows: one 1536 depth map from the sun, following the camera.
-    // 2048 -> 1536 saves 44% of the shadow rasterization; the texel is 4.4 cm
-    // over the 68 m ortho box, still crisp under PCF 3x3 (sunny 4/4 softened the penumbra).
     private val shadowRes = 1536
     private var shadowFbo = 0
     private var shadowDepth = 0
     private val lightView = FloatArray(16)
     private val lightProj = FloatArray(16)
     private val lightVp = FloatArray(16)
-    private lateinit var pShadowTrunk: Prog
-    private lateinit var pShadowLeaf: Prog
-    private lateinit var pShadowSolid: Prog
-    private lateinit var pModel: Prog
-    private var glb: GlbRender? = null
-    /** First-person arms and pistol (bodycam view), built in onSurfaceCreated. */
-    private var viewModel: ViewModel? = null
-    /** Pistol weight, run and cover poses (merged from the glock-first-person branch). */
-    private val sway = WeaponSway()
 
-    // targets
     private var sceneFbo: Fbo? = null
     private var overlay: Overlay? = null
     private var hdr = true
     private var hdrScale = 1f
     private var sw = 0; private var sh = 0
     private var screenW = 1; private var screenH = 1
+    private var emptyVao = 0
 
-    // matrices
     private val view = FloatArray(16); private val proj = FloatArray(16)
     private val vp = FloatArray(16); private val invVp = FloatArray(16)
 
     private var lastNs = 0L
     private var frame = 0
-
-    // adaptive resolution + perf logging (issue perf-25fps): the scene FBO scale
-    // floats between 0.62 and 0.75 so the frame rate holds 20-25 FPS on Adreno 618.
-    // The look is unchanged at 0.75; below that the picture only gets uniformly softer.
     private val dynRes = DynRes()
     private var sceneScale = DynRes.MAX
     private var emaMs = 0f
     private var sumShadowNs = 0L; private var sumSceneNs = 0L; private var sumPostNs = 0L
 
     companion object {
-        /** Packed into the APK from the repository's assets/ folder. */
-        const val MODEL_PATH = "effects/models/body/rocketbox.glb"
-        /** Soldier height from the spec: 1.80 m, feet on the ground. */
-        const val SOLDIER_HEIGHT = 1.80f
-        /** Vertical field of view, degrees. Wider than the first build, as on the Unrecord references. */
-        const val FOV_DEG = 80f
+        const val FOV_DEG = 95f          // wide FPV lens (was 80 bodycam)
+        const val NEAR_M = 0.5f          // raised with far to keep depth precision
+        const val FAR_M = 700f           // 500 m road; fog hides the far end
+        // vehicle spots from MAP.md (x, z), nose along +Z
+        private val SPOTS = listOf(
+            Triple(VehicleExplosionParams.T_72B3M, 1.64f, 120f),
+            Triple(VehicleExplosionParams.BMP_2, 3.20f, 200f),
+            Triple(VehicleExplosionParams.BMP_3M, 0.57f, 280f),
+            Triple(VehicleExplosionParams.BMD_3, 1.32f, 360f),
+            Triple(VehicleExplosionParams.MT_LBM, -1.34f, 440f),
+        )
+        private val PATHS = listOf(
+            "fpv/vehicles/t72b3m.glb", "fpv/vehicles/bmp2.glb",
+            "fpv/vehicles/bmp3m.glb", "fpv/vehicles/bmd3.glb",
+            "fpv/vehicles/mtlbm.glb",
+        )
     }
 
-    // look constants
-    private val fogDensity = 0.0035f   // clear day: only the distant haze
-
-    // sun: 38 degrees above the horizon, on the trench axis (+Z), so the light runs down the trench
-    private val sunDirY = sin(38f * PI.toFloat() / 180f)
-    private val sunDirZ = cos(38f * PI.toFloat() / 180f)
-    // same sun as lightUniforms(), as arrays for the viewmodel
-    private val sunVec = floatArrayOf(0f, sunDirY, sunDirZ)
-    private val sunColVec = floatArrayOf(0.85f, 0.79f, 0.68f)
+    private val fogDensity = 0.00115f   // 500 m road: far vehicles haze out, T-72 at 50 m stays clear
+    // Sun front-left of the flight direction, ~42 deg up: vehicles are modelled
+    // by side light and throw a visible shadow across the road. (Sun dead ahead
+    // backlit every target into a flat dark silhouette.)
+    private val sunDirX = -0.572f
+    private val sunDirY = 0.666f
+    private val sunDirZ = 0.479f
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        Textures.init()
-        val w = game.world
-
-        pTerrain = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_TERRAIN 1")
-        pBark = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define INSTANCED 1\n#define MODE_BARK 1")
-        pFoliage = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define INSTANCED 1\n#define MODE_FOLIAGE 1")
-        pTrench = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_TRENCH 1")
-        pSnow = Prog(Shaders.VS_SNOW, Shaders.FS_SNOW)
-        pPost = Prog(Shaders.VS_FULL, Shaders.FS_POST)
-        pShadowTrunk = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1")
-        pShadowLeaf = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "#define INSTANCED 1\n#define MODE_FOLIAGE 1")
-        pShadowSolid = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "")
+        light = SceneLighting(ctx.assets).also { it.init() }   // Sonnet fpvlight: shadow/ground/armor/sky
         pModel = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_MODEL 1")
-
-        for (p in listOf(pTerrain, pBark, pFoliage, pTrench, pModel)) {
-            p.use()
-            p.i("uAlbA", 0); p.i("uNorA", 1); p.i("uAlbB", 2); p.i("uNorB", 3); p.i("uAlbC", 5); p.i("uNorC", 6)
-            p.i("uShadow", 7)
-        }
-        pShadowLeaf.use(); pShadowLeaf.i("uAlbA", 0)
+        pPost = Prog(Shaders.VS_FULL, Shaders.FS_POST)
+        pShadowSolid = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "")
+        pModel.use()
+        pModel.i("uAlbA", 0); pModel.i("uNorA", 1); pModel.i("uAlbB", 2); pModel.i("uNorB", 3)
+        pModel.i("uAlbC", 5); pModel.i("uNorC", 6); pModel.i("uShadow", 7)
         pPost.use(); pPost.i("uScene", 0); pPost.i("uDepth", 1); pPost.i("uOverlay", 3)
 
-        terrain = GpuMesh(Meshes.terrain(w))
-        for (v in 0 until 5) {
-            // variants: 0 standard, 1 bushy, 2 dead, 3 wind-leaning, 4 tall thin
-            val (bark, leaf) = when (v) {
-                1 -> Meshes.tree(100 + v * 7, false, bushy = true)
-                2 -> Meshes.tree(100 + v * 7, true)
-                3 -> Meshes.tree(100 + v * 7, false, lean = 2.2f)
-                4 -> Meshes.tree(100 + v * 7, false, tall = true)
-                else -> Meshes.tree(100 + v * 7, false)
-            }
-            trunkMesh[v] = GpuMesh(bark)
-            leafMesh[v] = if (leaf.isEmpty()) null else GpuMesh(leaf)
-            val cnt = w.trees.count { it.variant == v }
-            treeMain[v] = InstBuf(cnt)
-        }
-        bushMesh = GpuMesh(Meshes.bush())
-        bushMain = InstBuf(w.bushes.size)
-        fallenMesh = GpuMesh(w.fallenMesh)
-        for (m in 0 until Trench.MATS) {
-            val md = w.trench.meshes[m]
-            trenchMesh[m] = if (md.isEmpty()) null else GpuMesh(md)
-        }
-
-        val g = Textures.pbr(ctx, "ground", 0); groundA = g.first; groundN = g.second
-        val pth = Textures.pbr(ctx, "path", 1); pathA = pth.first; pathN = pth.second
-        val b = Textures.pbr(ctx, "bark", 2); barkA = b.first; barkN = b.second
-        leafTex = Textures.leaf()
-        if (Textures.exists(ctx, "grass")) { val gr = Textures.pbr(ctx, "grass", 0); grassA = gr.first; grassN = gr.second; hasGrass = true }
-
         makeShadowMap()
-        // soldier stands on the spawn side of the trench, 6 m west of its axis, facing the spawn (-X)
-        val sx = Trench.TX - 6f
-        val sz = game.world.trench.tz + 4f
-        glb = GlbRender.load(ctx, MODEL_PATH) { m ->
-            GlbConvert.placeOnGround(m, sx, sz, game.world.groundAt(sx, sz), SOLDIER_HEIGHT, -PI.toFloat() / 2f)
+        // map geometry is already world-space meters, Y up, road +Z 0..500
+        map = GlbRender.load(ctx, "fpv/map.glb") { identity() }
+        vehicles.clear()
+        for (i in SPOTS.indices) {
+            val (params, x, z) = SPOTS[i]
+            val isBmd = params === VehicleExplosionParams.BMD_3
+            val isT72 = params === VehicleExplosionParams.T_72B3M
+            // T-72 GLB has a real turret subtree (Tourelle_01_61/...): split it
+            // out so Cosmo's onTurretEvent can toss the actual turret mesh.
+            // placement from the FULL model bounds: hull/turret subsets have
+            // different bounds and would shift the vehicle if placed alone
+            val fullPlace: FloatArray? = if (isT72) try {
+                placeNoseX(Glb.parse(ctx.assets.open(PATHS[i]).use { it.readBytes() }), x, z)
+            } catch (e: Exception) { null } else null
+            val render = GlbRender.load(ctx, PATHS[i],
+                prepare = { m -> if (isT72) GlbConvert.select(m) { !isTurretPrim(it) } else m }) { m ->
+                fullPlace ?: if (isBmd) placeBmd(m, x, z) else placeNoseX(m, x, z)
+            }
+            val turret = if (isT72 && fullPlace != null) GlbRender.load(ctx, PATHS[i],
+                prepare = { m -> GlbConvert.select(m) { isTurretPrim(it) } }) { fullPlace } else null
+            vehicles.add(Vehicle(params, x, z, render, turret))
+            Log.i("FPV", "vehicle ${params.name} at $x/$z loaded=${render != null}")
         }
-        viewModel = ViewModel(ctx)
-
+        explosion.init()
+        explosion.loadAtlases(ctx.assets)   // flipbook atlases assets/tex/explosion_*.png (alpha preserved)
+        explosion.fireAtlasCols = 8; explosion.fireAtlasRows = 8   // baked fire atlas 8x8
+        explosion.smokeAtlasCols = 8; explosion.smokeAtlasRows = 4  // current smoke atlas 2048x1024
+        explosion.onTurretEvent = { x, y, z, vx, vy, vz, spin ->
+            // nearest vehicle with a turret mesh gets tossed (T-72)
+            val v = vehicles.filter { it.turret != null }
+                .minByOrNull { abs(it.x - x) + abs(it.z - z) }
+            if (v != null && !v.turretFlying) {
+                v.turretFlying = true
+                v.tx = 0f; v.ty = 0f; v.tz = 0f   // offset from baked rest pose
+                v.tvx = vx; v.tvy = vy; v.tvz = vz
+                v.tSpin = spin; v.tAngle = 0f
+                v.tRestY = y
+                Log.i("FPV", "turret toss v=($vx,$vy,$vz) spin=$spin")
+            }
+        }
         val a = IntArray(1)
         GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
-
-        // falling snow: random seeds in a box around the camera
-        val sr = java.util.Random(11)
-        val seeds = FloatArray(snowCount * 4) { sr.nextFloat() }
-        GLES30.glGenVertexArrays(1, a, 0); snowVao = a[0]
-        GLES30.glBindVertexArray(snowVao)
-        val vb = IntArray(1); GLES20.glGenBuffers(1, vb, 0)
-        GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vb[0])
-        GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, seeds.size * 4, floatBuf(seeds), GLES20.GL_STATIC_DRAW)
-        GLES20.glEnableVertexAttribArray(0)
-        GLES20.glVertexAttribPointer(0, 4, GLES20.GL_FLOAT, false, 16, 0)
-        GLES30.glBindVertexArray(0)
-
         lastNs = 0L
+    }
+
+    private fun identity() = floatArrayOf(1f,0f,0f,0f, 0f,1f,0f,0f, 0f,0f,1f,0f, 0f,0f,0f,1f)
+
+    private fun isTurretPrim(p: GlbPrimitive) = p.nodePath.contains("Tourelle")
+
+    /** Column-major model matrix for a tossed turret: rotate about its rest
+     *  centre (vehicle x/z, ~1.9 m up) then translate by ballistic offset. */
+    private fun turretMatrix(v: Vehicle): FloatArray {
+        val c = cos(v.tAngle); val sn = sin(v.tAngle)
+        val px = v.x; val py = 1.9f; val pz = v.z
+        // R = RotX(angle); M = T(offset+pivot) * R * T(-pivot)
+        return floatArrayOf(
+            1f, 0f, 0f, 0f,
+            0f, c, sn, 0f,
+            0f, -sn, c, 0f,
+            v.tx + px,
+            v.ty + py - (c * py - sn * pz),
+            v.tz + pz - (sn * py + c * pz),
+            1f,
+        )
+    }
+
+    private fun updateTurret(v: Vehicle, dt: Float) {
+        if (!v.turretFlying) return
+        v.tvy -= 9.81f * dt
+        v.tx += v.tvx * dt; v.ty += v.tvy * dt; v.tz += v.tvz * dt
+        v.tAngle += v.tSpin * dt
+        // land on the ground (turret centre ~1.9 m at rest, offset floor -1.2)
+        if (v.ty < -1.2f && v.tvy < 0f) {
+            v.ty = -1.2f; v.tvx = 0f; v.tvy = 0f; v.tvz = 0f; v.tSpin = 0f
+        }
+    }
+
+    /**
+     * Models whose nose is +X in glTF (T-72/BMP-2/BMP-3M/MT-LBM, verified by
+     * top-view renders): rotate so nose -> +Z, footprint centre at (x,z),
+     * lowest point at y=0.05, scale 1 (already meters).
+     * Columns: eX->(0,0,1), eY->(0,1,0), eZ->(-1,0,0).
+     */
+    private fun placeNoseX(model: GlbModel, x: Float, z: Float): FloatArray {
+        val b = GlbConvert.bounds(model)
+        val cx = (b[0] + b[3]) / 2f; val cz = (b[2] + b[5]) / 2f
+        return floatArrayOf(
+            0f, 0f, 1f, 0f,
+            0f, 1f, 0f, 0f,
+            -1f, 0f, 0f, 0f,
+            x + cz, 0.05f - b[1], z - cx, 1f,
+        )
+    }
+
+    /**
+     * BMD-3: nose +Z already, but raw dims 7.02 x 6.49 x 13.91 m are ~2.3x
+     * too big. Non-uniform normalize to 3.13 wide x 2.45 high x 6.10 long.
+     */
+    private fun placeBmd(model: GlbModel, x: Float, z: Float): FloatArray {
+        val b = GlbConvert.bounds(model)
+        val sx = 3.13f / (b[3] - b[0]); val sy = 2.45f / (b[4] - b[1]); val sz = 6.10f / (b[5] - b[2])
+        val cx = (b[0] + b[3]) / 2f; val cz = (b[2] + b[5]) / 2f
+        return floatArrayOf(
+            sx, 0f, 0f, 0f,
+            0f, sy, 0f, 0f,
+            0f, 0f, sz, 0f,
+            x - sx * cx, 0.05f - sy * b[1], z - sz * cz, 1f,
+        )
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         screenW = width; screenH = height
-        sceneScale = DynRes.MAX
-        emaMs = 0f
+        sceneScale = DynRes.MAX; emaMs = 0f
         rebuildSceneFbo()
         val ow = 1280
         val oh = (1280f * height / width).toInt().coerceAtLeast(64)
         overlay = Overlay(ow, oh).also { it.init() }
     }
 
-    /** (Re)builds the scene FBO at the current [sceneScale]; deletes the old one. Runs on the GL thread. */
     private fun rebuildSceneFbo() {
         sceneFbo?.let { deleteFbo(it) }
         sw = ((screenW * sceneScale).toInt() and 1.inv()).coerceAtLeast(2)
@@ -215,22 +244,17 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private fun makeFbo(w: Int, h: Int, hdrFmt: Boolean, withDepth: Boolean): Fbo? {
         val t = IntArray(1)
-        GLES20.glGenTextures(1, t, 0)
-        val color = t[0]
+        GLES20.glGenTextures(1, t, 0); val color = t[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, color)
-        if (hdrFmt) {
-            GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES20.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
-        } else {
-            GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
-        }
+        if (hdrFmt) GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA16F, w, h, 0, GLES20.GL_RGBA, GLES30.GL_HALF_FLOAT, null)
+        else GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         var depth = 0
         if (withDepth) {
-            GLES20.glGenTextures(1, t, 0)
-            depth = t[0]
+            GLES20.glGenTextures(1, t, 0); depth = t[0]
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, depth)
             GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, w, h, 0, GLES30.GL_DEPTH_COMPONENT, GLES20.GL_UNSIGNED_INT, null)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
@@ -254,11 +278,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         return Fbo(f[0], color, depth, w, h)
     }
 
-    /** Depth-only 1536 texture with hardware compare, attached to a framebuffer with no colour buffer. */
     private fun makeShadowMap() {
         val t = IntArray(1)
-        GLES20.glGenTextures(1, t, 0)
-        shadowDepth = t[0]
+        GLES20.glGenTextures(1, t, 0); shadowDepth = t[0]
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, shadowDepth)
         GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_DEPTH_COMPONENT24, shadowRes, shadowRes, 0,
             GLES30.GL_DEPTH_COMPONENT, GLES20.GL_UNSIGNED_INT, null)
@@ -268,238 +290,143 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES30.GL_TEXTURE_COMPARE_MODE, GLES30.GL_COMPARE_REF_TO_TEXTURE)
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES30.GL_TEXTURE_COMPARE_FUNC, GLES20.GL_LEQUAL)
-        GLES20.glGenFramebuffers(1, t, 0)
-        shadowFbo = t[0]
+        GLES20.glGenFramebuffers(1, t, 0); shadowFbo = t[0]
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadowFbo)
         GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT, GLES20.GL_TEXTURE_2D, shadowDepth, 0)
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
-    /**
-     * Orthographic sun camera tight around the view: centred ~14 m ahead of the camera on the ground,
-     * snapped to whole texels so the shadows do not shimmer while the camera moves.
-     */
+    /** Sun ortho box following the drone, centred on the ground ahead. */
     private fun computeLightMatrix() {
-        val half = 34f
+        val half = 55f
         val texel = 2f * half / shadowRes
-        val fx0 = game.ex + game.fx * 14f
-        val fz0 = game.ez + game.fz * 14f
-        val fy0 = game.world.groundAt(fx0, fz0)
-        Matrix.setLookAtM(lightView, 0, fx0 + 0f, fy0 + sunDirY * 80f, fz0 + sunDirZ * 80f, fx0, fy0, fz0, 0f, 1f, 0f)
-        // focus point in light view space (column-major: x = m0*x + m4*y + m8*z + m12)
-        val cx = lightView[0] * fx0 + lightView[4] * fy0 + lightView[8] * fz0 + lightView[12]
-        val cy = lightView[1] * fx0 + lightView[5] * fy0 + lightView[9] * fz0 + lightView[13]
+        val fx0 = game.ex + game.fx * 30f
+        val fz0 = game.ez + game.fz * 30f
+        Matrix.setLookAtM(lightView, 0, fx0 + sunDirX * 110f, sunDirY * 110f, fz0 + sunDirZ * 110f, fx0, 0f, fz0, 0f, 1f, 0f)
+        val cx = lightView[0] * fx0 + lightView[8] * fz0 + lightView[12]
+        val cy = lightView[1] * fx0 + lightView[9] * fz0 + lightView[13]
         lightView[12] += round(cx / texel) * texel - cx
         lightView[13] += round(cy / texel) * texel - cy
-        Matrix.orthoM(lightProj, 0, -half, half, -half, half, 1f, 200f)
+        Matrix.orthoM(lightProj, 0, -half, half, -half, half, 1f, 280f)
         Matrix.multiplyMM(lightVp, 0, lightProj, 0, lightView, 0)
     }
 
     private fun computeMatrices() {
-        val fx = game.fx; val fy = game.fy; val fz = game.fz
-        // right = f x worldUp, up = right x f (was up x f, which put the camera upside down: issue #7)
-        val bs = CameraMath.basis(fx, fy, fz, game.roll)
-        val ux2 = bs[3]; val uy2 = bs[4]; val uz2 = bs[5]
-        Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez, game.ex + fx, game.ey + fy, game.ez + fz, ux2, uy2, uz2)
-        Matrix.perspectiveM(proj, 0, FOV_DEG, screenW.toFloat() / screenH, 0.1f, 120f)
+        val bs = CameraMath.basis(game.fx, game.fy, game.fz, game.roll)
+        Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez,
+            game.ex + game.fx, game.ey + game.fy, game.ez + game.fz, bs[3], bs[4], bs[5])
+        Matrix.perspectiveM(proj, 0, FOV_DEG, screenW.toFloat() / screenH, NEAR_M, FAR_M)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
         Matrix.invertM(invVp, 0, vp, 0)
     }
 
-    private fun buildInstances() {
-        val w = game.world
-        for (v in 0 until 5) treeMain[v]!!.begin()
-        bushMain.begin()
-        val ex = game.ex; val ez = game.ez
-        var fhx = game.fx; var fhz = game.fz
-        val fl = sqrt(fhx * fhx + fhz * fhz).coerceAtLeast(1e-4f)
-        fhx /= fl; fhz /= fl
-
-        for (t in w.trees) {
-            val dx = t.x - ex; val dz = t.z - ez
-            val d2 = dx * dx + dz * dz
-            if (d2 > 55f * 55f) continue
-            if (d2 < 100f || dx * fhx + dz * fhz > -4f) treeMain[t.variant]!!.add(t.x, t.y, t.z, t.rot, t.scale, t.seed)
-        }
-        for (b in w.bushes) {
-            val dx = b.x - ex; val dz = b.z - ez
-            val d2 = dx * dx + dz * dz
-            if (d2 > 45f * 45f) continue
-            if (d2 < 64f || dx * fhx + dz * fhz > -3f) bushMain.add(b.x, b.y, b.z, b.rot, b.scale, b.seed)
-        }
-        for (v in 0 until 5) treeMain[v]!!.upload()
-        bushMain.upload()
-    }
-
-    /** How close the body is to a trench or bunker wall: 0 in the open, 1 pressed against it. */
-    private fun coverAt(): Float {
-        val t = game.world.trench
-        val x = game.px; val z = game.pz
-        val inTrenchZ = abs(z - t.tz) < Trench.HALF_LEN
-        val wall = if (inTrenchZ && abs(x - Trench.TX) < 0.9f) 0.9f - abs(x - Trench.TX)
-                   else min(t.trenchDist(x, z), t.bunkerDist(x, z))
-        val u = ((wall - 0.1f) / 0.7f).coerceIn(0f, 1f)
-        return 1f - u * u * (3f - 2f * u)
-    }
-
     private fun lightUniforms(p: Prog) {
         p.f3("uCam", game.ex, game.ey, game.ez)
-        // clear winter day: a warm low sun plus the blue sky as fill light
-        p.f3("uSunDir", 0f, sunDirY, sunDirZ)
-        p.f3("uSunCol", 0.85f, 0.79f, 0.68f)
+        p.f3("uSunDir", sunDirX, sunDirY, sunDirZ)
+        // clear-day sun ~2.35 warm white; hemisphere fill below is ~4x weaker,
+        // that ratio is what makes shadows and modelling read as sunlight
+        p.f3("uSunCol", 2.35f, 2.24f, 2.02f)
         p.mat("uLightVP", lightVp)
         p.f("uShadowTexel", 1f / shadowRes)
-        p.f("uAmbient", 0.18f)
-        p.f("uSky", 0.22f)
-        p.f("uWet", 0.0f)
-        p.f("uHdr", hdrScale)
-        p.f("uTime", game.time)
+        p.f("uAmbient", 0.42f); p.f("uSky", 0.35f); p.f("uWet", 0f)   // hemisphere fill / env sheen
+        p.f("uHdr", hdrScale); p.f("uTime", game.time)
+        p.f3("uExplLightPos", explosion.lightPos[0], explosion.lightPos[1], explosion.lightPos[2])
+        p.f3("uExplLightColor", explosion.lightColor[0], explosion.lightColor[1], explosion.lightColor[2])
+        p.f("uExplLightIntensity", explosion.lightIntensity)
+        p.f("uExplLightRadius", explosion.lightRadius)
+    }
+
+    /** Nearest vehicle ahead of the drone (or T-72 fallback): Cosmo test trigger. */
+    private fun triggerNearest() {
+        var best: Vehicle? = null; var bestD = Float.MAX_VALUE
+        for (v in vehicles) {
+            val dz = v.z - game.pz
+            if (dz < -10f) continue
+            val d = abs(dz) + abs(v.x - game.px)
+            if (d < bestD) { bestD = d; best = v }
+        }
+        val v = best ?: vehicles.firstOrNull() ?: return
+        // nose +Z world, anchors nose -Z at yaw 0 -> yaw PI
+        explosion.trigger(v.params, ExplosionProfile.FUEL_THEN_AMMO,
+            v.x, 0.05f, v.z, PI.toFloat(), SurfaceType.DRY_PACKED_DIRT)
+        Log.i("FPV", "explosion trigger ${v.params.name} at ${v.x}/${v.z}")
     }
 
     override fun onDrawFrame(gl: GL10?) {
         val scene = sceneFbo ?: return
         val now = System.nanoTime()
-        val dt = if (lastNs == 0L) 0.016f else ((now - lastNs) * 1e-9f)
+        val dtRaw = if (lastNs == 0L) 0.016f else ((now - lastNs) * 1e-9f)
         lastNs = now
-        // rolling average frame time (raw dt, not the gameplay-clamped one): the load signal
-        val dtMs = dt * 1000f
+        val dtMs = dtRaw * 1000f
         emaMs = if (emaMs == 0f) dtMs else emaMs * 0.9f + dtMs * 0.1f
-        game.update(dt.coerceIn(0.001f, 0.05f))
-        sway.update(dt.coerceIn(0.001f, 0.05f), game.yaw, game.pitch, game.moveSpeed, 2.1f, game.movePhase, game.time, coverAt())
+        val dt = dtRaw.coerceIn(0.001f, 0.05f)
+        game.update(dt)
+        if (game.triggerRequested) { game.triggerRequested = false; triggerNearest() }
+        explosion.update(dt)
+        for (v in vehicles) updateTurret(v, dt)
         frame++
         computeMatrices()
         computeLightMatrix()
-        buildInstances()
-
         GLES20.glDisable(GLES20.GL_BLEND)
 
-        // ---- shadow pass: depth from the sun. Casters are the same culled instances the scene draws
-        // (trees and bushes near the camera), the trench and the fallen trees. Distant trees only receive.
+        // shadow pass (Sonnet fpvlight): vehicles only, map receives
         val tShadow0 = System.nanoTime()
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, shadowFbo)
-        GLES20.glViewport(0, 0, shadowRes, shadowRes)
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
-        GLES20.glDepthMask(true)
-        GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+        explosion.lightPos.copyInto(light.explosion.position)
+        explosion.lightColor.copyInto(light.explosion.color)
+        light.explosion.intensity = explosion.lightIntensity
+        light.explosion.radius = explosion.lightRadius
+        light.explosion.exposureBoost = explosion.exposureBoost
         GLES20.glDisable(GLES20.GL_CULL_FACE)
-        pShadowTrunk.use()
-        pShadowTrunk.mat("uVP", lightVp)
-        pShadowTrunk.f("uTime", game.time)
-        pShadowTrunk.f("uSway", 0.25f)
-        for (v in 0 until 5) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
-        pShadowLeaf.use()
-        pShadowLeaf.mat("uVP", lightVp)
-        pShadowLeaf.f("uTime", game.time)
-        tex(0, leafTex)
-        pShadowLeaf.f("uSway", 1.0f)
-        for (v in 0 until 5) leafMesh[v]?.drawInstanced(treeMain[v]!!)
-        pShadowLeaf.f("uSway", 0.5f)
-        bushMesh.drawInstanced(bushMain)
-        pShadowSolid.use()
-        pShadowSolid.mat("uVP", lightVp)
-        pShadowSolid.f("uTime", game.time)
-        pShadowSolid.f("uSway", 0f)
-        for (m in 0 until Trench.MATS) trenchMesh[m]?.draw()
-        fallenMesh.draw()
-        glb?.drawGeometry()
+        light.beginShadowPass(game.ex + game.fx * 30f, game.ez + game.fz * 30f, 55f)
+        light.shadow.f("uAlphaCutoff", 0f)
+        light.shadow.m4("uModel", identity())
+        for (v in vehicles) {
+            v.render?.drawGeometry()
+            if (v.turret != null) {
+                light.shadow.m4("uModel", turretMatrix(v)); v.turret.drawGeometry()
+                light.shadow.m4("uModel", identity())
+            }
+        }
+        light.endShadowPass()
         sumShadowNs += System.nanoTime() - tShadow0
 
-        // ---- scene pass ----
+        // scene pass
         val tScene0 = System.nanoTime()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, scene.fbo)
         GLES20.glViewport(0, 0, scene.w, scene.h)
-        // Depth test was never enabled: the depth texture stayed at 1.0,
-        // so FS_POST treated every pixel as sky and painted the whole
-        // screen grey. Enable it before the scene pass.
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        GLES20.glDepthFunc(GLES20.GL_LEQUAL)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST); GLES20.glDepthFunc(GLES20.GL_LEQUAL)
         GLES20.glDepthMask(true)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        GLES20.glEnable(GLES20.GL_CULL_FACE)
-        GLES20.glCullFace(GLES20.GL_BACK)
-
-        tex(7, shadowDepth)
-        pTerrain.use()
-        pTerrain.mat("uVP", vp)
-        lightUniforms(pTerrain)
-        pTerrain.f("uSway", 0f)
-        pTerrain.f2("uTexScale", 0.5f, 0.45f)
-        tex(0, groundA); tex(1, groundN); tex(2, pathA); tex(3, pathN)
-        pTerrain.f("uSecond", if (hasGrass) 1f else 0f)
-        if (hasGrass) { tex(5, grassA); tex(6, grassN) }
-        terrain.draw()
-
-        pBark.use()
-        pBark.mat("uVP", vp)
-        lightUniforms(pBark)
-        pBark.f("uSway", 0.25f)
-        tex(0, barkA); tex(1, barkN)
-        for (v in 0 until 5) trunkMesh[v]!!.drawInstanced(treeMain[v]!!)
-
-        GLES20.glDisable(GLES20.GL_CULL_FACE)
-        pFoliage.use()
-        pFoliage.mat("uVP", vp)
-        lightUniforms(pFoliage)
-        tex(0, leafTex)
-        pFoliage.f("uSway", 1.0f)
-        for (v in 0 until 5) leafMesh[v]?.drawInstanced(treeMain[v]!!)
-        pFoliage.f("uSway", 0.5f)
-        bushMesh.drawInstanced(bushMain)
-
-        // trench and bunker
-        GLES20.glDisable(GLES20.GL_CULL_FACE)
-        pTrench.use()
-        pTrench.mat("uVP", vp)
-        lightUniforms(pTrench)
-        pTrench.f("uSway", 0f)
-        pTrench.f2("uTexScale", 0.5f, 0.5f)
-        for (m in 0 until Trench.MATS) {
-            val mesh = trenchMesh[m] ?: continue
-            pTrench.f("uKind", m.toFloat())
-            if (m == Trench.MAT_EARTH) { tex(0, groundA); tex(1, groundN) } else { tex(0, barkA); tex(1, barkN) }
-            mesh.draw()
+        GLES20.glEnable(GLES20.GL_CULL_FACE); GLES20.glCullFace(GLES20.GL_BACK)
+        // Sonnet fpvlight ground/armor/sky in the existing HDR FBO; our post
+        // (OSD/props/glitch) stays the ONLY post pass, Sonnet post.frag not run.
+        val camPos = floatArrayOf(game.ex, game.ey, game.ez)
+        val groundTex = map?.firstTex() ?: 0
+        light.clearVehicles()
+        for (v in vehicles) light.addVehicle(v.x, v.z, 0f, v.params.widthM, v.params.lengthM)
+        light.useGround(vp, camPos, groundTex)
+        map?.drawGround(light)
+        light.useArmor(vp, camPos, groundTex)
+        light.setModel(identity(), 0f)
+        for (v in vehicles) {
+            v.render?.drawArmor(light)
+            if (v.turret != null) {
+                light.setModel(turretMatrix(v), 0f); v.turret.drawArmor(light)
+                light.setModel(identity(), 0f)
+            }
         }
-        // fallen trees: static bark-textured mesh, same program, wood kind
-        // (up-facing trunk tops catch the shader snow tint like the logs)
-        pTrench.f("uKind", Trench.MAT_WOOD.toFloat())
-        tex(0, barkA); tex(1, barkN)
-        fallenMesh.draw()
+        light.drawSky(invVp, camPos)
 
-        // imported soldier model (GLB), lit and shadowed like everything else
-        pModel.use()
-        pModel.mat("uVP", vp)
-        lightUniforms(pModel)
-        pModel.f("uSway", 0f)
-        glb?.draw(pModel)
-
-        // first-person arms and pistol: the soldier skeleton placed at the player's feet, drawn in the
-        // same HDR scene so the post pass grades them with everything else. No shadow on the viewmodel.
-        viewModel?.draw(
-            game.soldier, game.soldier.bodyYaw,
-            game.px, game.world.groundAt(game.px, game.pz), game.pz,
-            vp, hdrScale, sunVec, sunColVec, 0.18f,
-            sway.rotX, sway.rotY, sway.offX, sway.offY
-        )
-
-        // falling snow
-        GLES20.glEnable(GLES20.GL_BLEND)
-        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glDepthMask(false)
-        pSnow.use()
-        pSnow.mat("uVP", vp)
-        pSnow.f3("uCam", game.ex, game.ey, game.ez)
-        pSnow.f("uTime", game.time)
-        pSnow.f("uHdr", hdrScale)
-        pSnow.f("uPx", scene.h * 0.008f)
-        GLES30.glBindVertexArray(snowVao)
-        GLES20.glDrawArrays(GLES20.GL_POINTS, 0, snowCount)
-        GLES20.glDepthMask(true)
-        GLES20.glDisable(GLES20.GL_BLEND)
+        // explosion at end of scene pass, like snow was: blend on, depth write off
+        val bs = CameraMath.basis(game.fx, game.fy, game.fz, game.roll)
+        explosion.draw(vp,
+            floatArrayOf(bs[0], bs[1], bs[2]),
+            floatArrayOf(bs[3], bs[4], bs[5]),
+            floatArrayOf(game.ex, game.ey, game.ez))
         sumSceneNs += System.nanoTime() - tScene0
 
-        // ---- camera / post ----
+        // post
         val tPost0 = System.nanoTime()
         GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         GLES20.glViewport(0, 0, screenW, screenH)
@@ -514,31 +441,24 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         pPost.f("uTime", game.time)
         pPost.f("uFog", fogDensity * game.fogK)
         pPost.f("uInvHdr", 1f / hdrScale)
-        pPost.f("uExposure", 1.05f)
+        pPost.f("uExposure", 0.58f * (1f - 0.45f * explosion.exposureBoost))   // sun 2.35 grade; flash stops the analog camera down (Cosmo)
         pPost.f("uGlitch", game.glitch)
         pPost.f("uGlitchSeed", game.glitchSeed)
-        pPost.f("uShake", game.shakeAmount.coerceIn(-1f, 1f))
+        pPost.f("uShake", (game.shakeAmount + explosion.shakeAmount * 0.7f).coerceIn(-1f, 1f))
         pPost.f("uBlink", game.blink())
-        pPost.f("uFisheye", 0.14f)   // bodycam barrel, issue #14
+        pPost.f("uFisheye", 0.30f)   // FPV wide lens barrel, horizon bends (refs)
+        pPost.f("uThrottle", game.throttle())
+        pPost.f("uNoise", (0.35f + game.glitch).coerceIn(0f, 1f))
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
         sumPostNs += System.nanoTime() - tPost0
 
-        // perf report + adaptive resolution, once per 60 frames. The log line is what
-        // decides the next step: read it with `adb logcat | grep AFH_PERF`.
         if (frame % 60 == 0) {
-            Log.i(
-                "AFH_PERF",
-                "fps=%.1f shadow=%.1fms scene=%.1fms post=%.1fms scale=%.2f".format(
-                    1000f / emaMs.coerceAtLeast(0.1f),
-                    sumShadowNs / 60f / 1e6f, sumSceneNs / 60f / 1e6f, sumPostNs / 60f / 1e6f, sceneScale
-                )
-            )
+            Log.i("AFH_PERF", "fps=%.1f shadow=%.1fms scene=%.1fms post=%.1fms scale=%.2f".format(
+                1000f / emaMs.coerceAtLeast(0.1f),
+                sumShadowNs / 60f / 1e6f, sumSceneNs / 60f / 1e6f, sumPostNs / 60f / 1e6f, sceneScale))
             sumShadowNs = 0L; sumSceneNs = 0L; sumPostNs = 0L
             val next = dynRes.step(emaMs, sceneScale)
-            if (next != sceneScale) {
-                sceneScale = next
-                rebuildSceneFbo()
-            }
+            if (next != sceneScale) { sceneScale = next; rebuildSceneFbo() }
         }
     }
 }

@@ -5,3 +5,9 @@ local.properties
 *.iml
 *.apk
 captures/
+
+# FPV binaries ship via fpv_assets.zip + unpack workflow
+assets/fpv/*.glb
+assets/fpv/vehicles/*.glb
+assets/tex/explosion_fire.png
+assets/tex/explosion_smoke.png

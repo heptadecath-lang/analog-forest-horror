@@ -67,7 +67,7 @@ class ViewModelTest {
         val prepared = ViewModel.prepareArms(raw)
         assertEquals("FN pistol must be cut out at load", 1, prepared.prims.size)
         assertEquals(8181, prepared.prims[0].vertexCount)
-        assertEquals("only the arms diffuse texture is kept", 1, prepared.images.size)
+        assertEquals("arms diffuse + normal map are kept, pistol textures are not", 2, prepared.images.size)
         assertEquals(0, prepared.prims[0].image)
         // skin-baked grip pose bounds (metres): without skinning this was the spread bind mesh
         val b = GlbConvert.bounds(prepared)
