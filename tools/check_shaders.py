@@ -43,4 +43,18 @@ with tempfile.TemporaryDirectory() as d:
             print(f"FAIL {name}\n{r.stdout}{r.stderr}")
         else:
             print(f"ok   {name}")
+    # FPV camera passes live in assets/shaders/fpv
+    cam = os.path.join(os.path.dirname(__file__), "..", "assets", "shaders", "fpv")
+    lens = open(os.path.join(cam, "lens.glsl"), encoding="utf-8").read()
+    for name in sorted(os.listdir(cam)):
+        if not name.endswith((".frag", ".vert")):
+            continue
+        path = os.path.join(d, "cam_" + name)
+        open(path, "w").write(open(os.path.join(cam, name), encoding="utf-8").read().replace("//#lens", lens))
+        r = subprocess.run(["glslangValidator", path], capture_output=True, text=True)
+        if r.returncode != 0:
+            failed += 1
+            print(f"FAIL fpv/{name}\n{r.stdout}{r.stderr}")
+        else:
+            print(f"ok   fpv/{name}")
 sys.exit(1 if failed else 0)

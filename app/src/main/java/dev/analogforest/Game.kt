@@ -34,13 +34,14 @@ class Game {
 
     // --- drone state ---
     var time = 0f
-    var px = 0f
-    var py = 14f
-    var pz = -30f
-    /** Heading: forward = (cos yaw, 0, sin yaw); PI/2 = +Z along the road. */
-    var yaw = PI.toFloat() / 2f
-    var pitch = -0.28f
-    var speed = 0f
+    val flight = DroneFlight()
+    val link = AnalogLink()
+    val px: Float get() = flight.x
+    val py: Float get() = flight.y
+    val pz: Float get() = flight.z
+    val speed: Float get() = flight.speed
+    /** Pilot's aim offset on top of the body attitude (right-side drag). */
+    private var aim = AUTO_AIM
     var autopilot = true
     private var autoTriggered = false
     var battery = 100f
@@ -51,10 +52,15 @@ class Game {
     var roll = 0f
     var shakeAmount = 0f
     var fogK = 1f
-    /** Analog video interference 0..1, grows with distance from start. */
+    /** Analog video interference 0..1 (snow level + sync bursts). */
     var glitch = 0f
     var glitchSeed = 0f
-    private val rnd = java.util.Random(9)
+    /** Camera angular velocity rad/s, for motion blur. */
+    var camYawRate = 0f
+    var camPitchRate = 0f
+    /** Set by the renderer before [update]: sun glare 0..1 and blast shake 0..1. */
+    var glare = 0f
+    var blast = 0f
 
     fun clockSeconds(): Int = floor(time).toInt()
     fun blink(): Float = if ((time % 1f) < 0.6f) 1f else 0.1f
@@ -63,17 +69,18 @@ class Game {
         return String.format("%02d:%02d", s / 60, s % 60)
     }
     fun speedKmh(): Float = speed * 3.6f
-    /** Throttle 0..1 for prop blur / current draw, from airspeed demand. */
-    fun throttle(): Float = (0.25f + speed / 32f * 0.75f).coerceIn(0f, 1f)
+    /** Motor load 0..1 for prop blur / current draw. */
+    fun throttle(): Float = flight.throttle
     /** 4S pack voltage sagging with charge and load (Betaflight OSD). */
     fun voltage(): Float = 13.2f + battery / 100f * 3.6f - throttle() * 0.7f
     fun currentA(): Float = 4f + throttle() * throttle() * 38f
     fun mahUsed(): Int = ((100f - battery) * 14f).toInt()
     /** Compass heading degrees, 0=N(-Z) 90=E(+X); road run +Z reads 180. */
-    fun headingDeg(): Int = ((Math.toDegrees(atan2(cos(yaw).toDouble(), -sin(yaw).toDouble())) + 360) % 360).toInt()
+    fun headingDeg(): Int = ((Math.toDegrees(atan2(cos(flight.yaw).toDouble(), -sin(flight.yaw).toDouble())) + 360) % 360).toInt()
     fun altitudeM(): Float = py
-    /** RSSI-like signal 0..100, fades with range down the road. */
-    fun signal(): Int = (100f - max(0f, pz) * 0.11f).toInt().coerceIn(18, 100)
+    /** Distance from the pilot (stands at the road start). */
+    fun rangeM(): Float = hypot(px, pz - START_Z)
+    fun signal(): Int = link.rssi(rangeM())
 
     private fun roadCenterX(z: Float): Float = 2f * sin(0.008f * z)
 
@@ -87,54 +94,50 @@ class Game {
         if (manual) autopilot = false
 
         if (autopilot) {
-            val targetSpeed = 18f
-            speed += (targetSpeed - speed) * min(1f, dt * 0.8f)
-            pz += speed * dt
-            val cx = roadCenterX(pz + 25f)
-            px += (cx - px) * min(1f, dt * 0.7f)
-            py += (14f - py) * min(1f, dt * 0.7f)
-            yaw = PI.toFloat() / 2f + (cx - px) * 0.01f
-            pitch = -0.28f
-            roll = ((roadCenterX(pz + 25f) - px) * -0.02f).coerceIn(-0.12f, 0.12f)
+            // steer towards the road centre; the airframe banks into it by itself
+            val err = roadCenterX(pz + 25f) - px
+            flight.yawTarget = DroneFlight.HALF_PI - (err * 0.02f).coerceIn(-0.2f, 0.2f)
+            aim += (AUTO_AIM - aim) * min(1f, dt * 1.5f)
+            flight.step(dt, 18f, 0f, 14f, blast)
             if (!autoTriggered && pz > 70f) {
                 autoTriggered = true
                 triggerRequested = true // renderer picks T-72 (nearest ahead)
             }
             if (pz > 475f) resetRun()
         } else {
-            yaw += dy
-            pitch = (pitch + dp).coerceIn(-1.1f, 0.9f)
-            val target = (14f + moveY * 16f).coerceIn(0f, 32f)
-            speed += (target - speed) * min(1f, dt * 1.6f)
-            val fwx = cos(yaw); val fwz = sin(yaw)
-            val rx = -sin(yaw); val rz = cos(yaw)
-            px += (fwx * speed + rx * moveX * 8f) * dt
-            pz += (fwz * speed + rz * moveX * 8f) * dt
-            py = (py - moveY * 0f * dt).coerceIn(1.2f, 60f) // altitude holds in v1
-            roll += ((-moveX * 0.45f) - roll) * min(1f, dt * 5f)
-            px = px.coerceIn(-110f, 110f)
-            pz = pz.coerceIn(-60f, 520f)
+            flight.yawTarget += dy
+            aim = (aim + dp).coerceIn(-1.0f, 0.8f)
+            val target = (14f + moveY * 16f).coerceIn(0f, 30f)
+            flight.step(dt, target, moveX, 14f, blast)
+            flight.x = flight.x.coerceIn(-110f, 110f)
+            flight.z = flight.z.coerceIn(-60f, 520f)
         }
 
-        // FPV camera: fixed to the airframe, motor vibration, no stabilisation
-        val vib = 0.012f + speed * 0.0006f
-        ex = px + sin(time * 47f) * vib * 0.15f
-        ey = py + sin(time * 53f + 1.3f) * vib * 0.15f
-        ez = pz
-        val cp = cos(pitch)
-        fx = cp * cos(yaw); fy = sin(pitch); fz = cp * sin(yaw)
-        shakeAmount = vib
+        ex = px; ey = py; ez = pz
+        val camYaw = flight.yaw + flight.jitterYaw
+        val camPitch = (flight.pitch + UPTILT + aim + flight.jitterPitch).coerceIn(-1.3f, 1.2f)
+        val cp = cos(camPitch)
+        fx = cp * cos(camYaw); fy = sin(camPitch); fz = cp * sin(camYaw)
+        roll = flight.roll + flight.jitterRoll
+        camYawRate = flight.yawRate
+        camPitchRate = flight.pitchRate
+        shakeAmount = flight.vibration
 
-        // analog link: light noise always, worse with range, occasional tear
-        val rangeK = (max(0f, pz) / 500f).coerceIn(0f, 1f)
-        glitch = 0.05f + rangeK * 0.16f +
-            if (rnd.nextFloat() < dt * (0.25f + rangeK)) 0.35f else 0f
-        if (glitch > 0.3f) glitchSeed = rnd.nextFloat()
+        link.update(dt, rangeM(), glare)
+        glitch = (link.noise * 0.5f + link.sync).coerceIn(0f, 1f)
+        glitchSeed = link.seed01
     }
 
     private fun resetRun() {
-        pz = -30f; px = roadCenterX(pz); py = 14f
-        yaw = PI.toFloat() / 2f; pitch = -0.28f; speed = 8f
+        flight.reset(roadCenterX(START_Z), 14f, START_Z, 8f)
+        aim = AUTO_AIM
         battery = 100f; autoTriggered = false; autopilot = true
+    }
+
+    companion object {
+        const val START_Z = -30f
+        /** FPV camera uptilt on the frame, rad. */
+        const val UPTILT = 0.10f
+        private const val AUTO_AIM = -0.04f
     }
 }

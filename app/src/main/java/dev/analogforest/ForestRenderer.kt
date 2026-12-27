@@ -34,7 +34,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
 
     private lateinit var light: SceneLighting
     private lateinit var pModel: Prog
-    private lateinit var pPost: Prog
+    private val camera = CameraPipeline(ctx.assets)
+    private val camParams = CameraPipeline.Params()
+    private var videoFrame = intArrayOf(0, 0, 2, 2)
     private lateinit var pShadowSolid: Prog
     private var map: GlbRender? = null
     private val vehicles = ArrayList<Vehicle>()
@@ -53,8 +55,6 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var hdrScale = 1f
     private var sw = 0; private var sh = 0
     private var screenW = 1; private var screenH = 1
-    private var emptyVao = 0
-
     private val view = FloatArray(16); private val proj = FloatArray(16)
     private val vp = FloatArray(16); private val invVp = FloatArray(16)
 
@@ -66,7 +66,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     private var sumShadowNs = 0L; private var sumSceneNs = 0L; private var sumPostNs = 0L
 
     companion object {
-        const val FOV_DEG = 95f          // wide FPV lens (was 80 bodycam)
+        const val FOV_DEG = CameraOptics.FOV_Y_DEG
         const val NEAR_M = 0.5f          // raised with far to keep depth precision
         const val FAR_M = 700f           // 500 m road; fog hides the far end
         // vehicle spots from MAP.md (x, z), nose along +Z
@@ -95,12 +95,11 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         light = SceneLighting(ctx.assets).also { it.init() }   // Sonnet fpvlight: shadow/ground/armor/sky
         pModel = Prog(Shaders.VS_SCENE, Shaders.FS_LIT, "#define MODE_MODEL 1")
-        pPost = Prog(Shaders.VS_FULL, Shaders.FS_POST)
+        camera.init()
         pShadowSolid = Prog(Shaders.VS_SCENE, Shaders.FS_SHADOW, "")
         pModel.use()
         pModel.i("uAlbA", 0); pModel.i("uNorA", 1); pModel.i("uAlbB", 2); pModel.i("uNorB", 3)
         pModel.i("uAlbC", 5); pModel.i("uNorC", 6); pModel.i("uShadow", 7)
-        pPost.use(); pPost.i("uScene", 0); pPost.i("uDepth", 1); pPost.i("uOverlay", 3)
 
         makeShadowMap()
         // map geometry is already world-space meters, Y up, road +Z 0..500
@@ -143,8 +142,6 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
                 Log.i("FPV", "turret toss v=($vx,$vy,$vz) spin=$spin")
             }
         }
-        val a = IntArray(1)
-        GLES30.glGenVertexArrays(1, a, 0); emptyVao = a[0]
         lastNs = 0L
     }
 
@@ -216,19 +213,21 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         screenW = width; screenH = height
         sceneScale = DynRes.MAX; emaMs = 0f
+        videoFrame = CameraOptics.frame(width, height)
         rebuildSceneFbo()
-        val ow = 1280
-        val oh = (1280f * height / width).toInt().coerceAtLeast(64)
-        overlay = Overlay(ow, oh).also { it.init() }
+        // half the video frame, drawn 2x with NEAREST: hard OSD pixels
+        overlay = Overlay(videoFrame[2] / 2, videoFrame[3] / 2).also { it.init() }
     }
 
     private fun rebuildSceneFbo() {
         sceneFbo?.let { deleteFbo(it) }
-        sw = ((screenW * sceneScale).toInt() and 1.inv()).coerceAtLeast(2)
-        sh = ((screenH * sceneScale).toInt() and 1.inv()).coerceAtLeast(2)
+        // the picture ends up at 480 lines, so the scene never needs full resolution
+        sw = ((videoFrame[2] * sceneScale * 0.8f).toInt() and 1.inv()).coerceAtLeast(2)
+        sh = ((videoFrame[3] * sceneScale * 0.8f).toInt() and 1.inv()).coerceAtLeast(2)
         sceneFbo = makeFbo(sw, sh, true, true)
         if (sceneFbo == null) { hdr = false; sceneFbo = makeFbo(sw, sh, false, true) } else hdr = true
         hdrScale = if (hdr) 1f else 0.25f
+        camera.resize(sw, sh, hdr, videoFrame)
     }
 
     private fun deleteFbo(f: Fbo) {
@@ -315,7 +314,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val bs = CameraMath.basis(game.fx, game.fy, game.fz, game.roll)
         Matrix.setLookAtM(view, 0, game.ex, game.ey, game.ez,
             game.ex + game.fx, game.ey + game.fy, game.ez + game.fz, bs[3], bs[4], bs[5])
-        Matrix.perspectiveM(proj, 0, FOV_DEG, screenW.toFloat() / screenH, NEAR_M, FAR_M)
+        Matrix.perspectiveM(proj, 0, FOV_DEG, camera.aspect, NEAR_M, FAR_M)
         Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
         Matrix.invertM(invVp, 0, vp, 0)
     }
@@ -360,6 +359,9 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
         val dtMs = dtRaw * 1000f
         emaMs = if (emaMs == 0f) dtMs else emaMs * 0.9f + dtMs * 0.1f
         val dt = dtRaw.coerceIn(0.001f, 0.05f)
+        val sun = light.sun.direction
+        game.glare = CameraOptics.glare(game.fx * sun[0] + game.fy * sun[1] + game.fz * sun[2])
+        game.blast = explosion.shakeAmount.coerceIn(0f, 1f)
         game.update(dt)
         if (game.triggerRequested) { game.triggerRequested = false; triggerNearest() }
         explosion.update(dt)
@@ -416,7 +418,7 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
                 light.setModel(identity(), 0f)
             }
         }
-        light.drawSky(invVp, camPos)
+        camera.drawSky(invVp, camPos, light.sun.direction, hdrScale)
 
         // explosion at end of scene pass, like snow was: blend on, depth write off
         val bs = CameraMath.basis(game.fx, game.fy, game.fz, game.roll)
@@ -426,30 +428,26 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
             floatArrayOf(game.ex, game.ey, game.ez))
         sumSceneNs += System.nanoTime() - tScene0
 
-        // post
+        // FPV camera: optics, exposure, analog link, OSD
         val tPost0 = System.nanoTime()
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-        GLES20.glViewport(0, 0, screenW, screenH)
-        GLES30.glBindVertexArray(emptyVao)
-        overlay?.let { tex(3, it.tex); it.update(game) }
-        pPost.use()
-        tex(0, scene.color); tex(1, scene.depth); tex(3, overlay!!.tex)
-        pPost.mat("uInvVP", invVp)
-        pPost.f3("uCam", game.ex, game.ey, game.ez)
-        pPost.f2("uRes", screenW.toFloat(), screenH.toFloat())
-        pPost.f("uAspect", screenW.toFloat() / screenH)
-        pPost.f("uTime", game.time)
-        pPost.f("uFog", fogDensity * game.fogK)
-        pPost.f("uInvHdr", 1f / hdrScale)
-        pPost.f("uExposure", 0.58f * (1f - 0.45f * explosion.exposureBoost))   // sun 2.35 grade; flash stops the analog camera down (Cosmo)
-        pPost.f("uGlitch", game.glitch)
-        pPost.f("uGlitchSeed", game.glitchSeed)
-        pPost.f("uShake", (game.shakeAmount + explosion.shakeAmount * 0.7f).coerceIn(-1f, 1f))
-        pPost.f("uBlink", game.blink())
-        pPost.f("uFisheye", 0.30f)   // FPV wide lens barrel, horizon bends (refs)
-        pPost.f("uThrottle", game.throttle())
-        pPost.f("uNoise", (0.35f + game.glitch).coerceIn(0f, 1f))
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
+        val osd = overlay ?: return
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        osd.update(game)
+        val cp = camParams
+        cp.invVp = invVp; cp.cam = camPos
+        cp.time = game.time; cp.dt = dt
+        cp.fog = fogDensity * 0.6f * game.fogK   // ground/armor shaders already haze once
+        cp.invHdr = 1f / hdrScale
+        CameraOptics.sun(bs, game.fx, game.fy, game.fz, light.sun.direction, camera.aspect, cp.sun)
+        cp.glare = CameraOptics.glare(game.fx * sun[0] + game.fy * sun[1] + game.fz * sun[2])
+        // half of one 1/60 s shutter worth of rotation, in uv
+        cp.motionX = (game.camYawRate * 0.0022f).coerceIn(-0.012f, 0.012f)
+        cp.motionY = (game.camPitchRate * 0.0035f).coerceIn(-0.012f, 0.012f)
+        cp.jello = (game.shakeAmount + explosion.shakeAmount).coerceIn(0f, 1.6f)
+        cp.throttle = game.throttle()
+        cp.blast = explosion.exposureBoost
+        cp.noise = game.link.noise; cp.sync = game.link.sync; cp.seed = game.link.seed01
+        camera.process(scene.color, scene.depth, cp, screenW, screenH, osd.tex)
         sumPostNs += System.nanoTime() - tPost0
 
         if (frame % 60 == 0) {
