@@ -2,6 +2,8 @@ package fpvlight
 
 import android.content.res.AssetManager
 import android.opengl.GLES30
+import android.graphics.BitmapFactory
+import android.opengl.GLUtils
 import android.opengl.Matrix
 import kotlin.math.floor
 import kotlin.math.sqrt
@@ -10,8 +12,8 @@ import kotlin.math.sqrt
 class SunSettings {
     val direction = normalized(floatArrayOf(0.78f, 0.52f, 0.34f))   // side sun, about 31 degrees high
     val sunColor = floatArrayOf(2.35f * 1.25f, 2.35f * 1.10f, 2.35f * 0.90f)
-    val skyAmbient = floatArrayOf(0.46f, 0.63f, 0.98f)              // gives blue-grey shadows
-    val groundAmbient = floatArrayOf(0.30f, 0.25f, 0.18f)
+    val skyAmbient = floatArrayOf(0.76f, 0.79f, 0.86f)              // HDRI upper-hemisphere mean (kloofendal_43d_clear)
+    val groundAmbient = floatArrayOf(0.28f, 0.21f, 0.14f)           // HDRI lower mean x2 bounce
     val haze = floatArrayOf(1.05f, 1.10f, 1.18f)
     val zenith = floatArrayOf(0.30f, 0.50f, 0.92f)
     var hazeDensity = 0.0013f
@@ -67,6 +69,7 @@ class SceneLighting(private val assets: AssetManager, private val shadowSize: In
     private val lightView = FloatArray(16)
     private val lightProj = FloatArray(16)
     private var shadowTex = 0
+    private var hdriTex = 0
     private var shadowFbo = 0
     private var emptyVao = 0
     private val vehData = FloatArray(8 * 4)
@@ -102,6 +105,15 @@ class SceneLighting(private val assets: AssetManager, private val shadowSize: In
         }
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glGenVertexArrays(1, ids, 0); emptyVao = ids[0]
+        // Poly Haven CC0 HDRI sky (RGBM PNG, equirect) for sky + armor reflections
+        GLES30.glGenTextures(1, ids, 0); hdriTex = ids[0]
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, hdriTex)
+        param(GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+        param(GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+        param(GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_REPEAT)
+        param(GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+        assets.open("tex/sky_hdri.png").use { GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, BitmapFactory.decodeStream(it), 0) }
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
     }
 
     /**
@@ -156,6 +168,7 @@ class SceneLighting(private val assets: AssetManager, private val shadowSize: In
         p.v3("uExplLightPos", explosion.position); p.v3("uExplLightColor", explosion.color)
         p.f("uExplLightIntensity", explosion.intensity); p.f("uExplLightRadius", explosion.radius)
         bind(3, shadowTex); p.i("uShadowMap", 3)
+        bind(5, hdriTex); p.i("uSkyHdri", 5)
     }
 
     fun useGround(viewProj: FloatArray, camPos: FloatArray, groundTex: Int) {
@@ -226,6 +239,7 @@ class SceneLighting(private val assets: AssetManager, private val shadowSize: In
     fun release() {
         for (p in listOf(armor, ground, shadow, sky, post)) GLES30.glDeleteProgram(p.id)
         GLES30.glDeleteTextures(1, intArrayOf(shadowTex), 0)
+        GLES30.glDeleteTextures(1, intArrayOf(hdriTex), 0)
         GLES30.glDeleteFramebuffers(1, intArrayOf(shadowFbo), 0)
         GLES30.glDeleteVertexArrays(1, intArrayOf(emptyVao), 0)
     }

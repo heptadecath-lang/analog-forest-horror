@@ -83,7 +83,7 @@ void main() {
     col += diffuse * hemiAmbient(n) * ao;
     // sky reflection at grazing angles separates turret and deck from the road
     vec3 R = reflect(-V, n);
-    vec3 env = mix(uGroundAmb, uHazeColor * 0.8, smoothstep(-0.15, 0.35, R.y));
+    vec3 env = sampleHdri(R, 4.0 + rough * 5.0); // HDRI reflection, mip = roughness
     vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0) * pow(1.0 - ndv, 5.0);
     col += env * Fr * ao * uSpecular;
     col += explosionLight(vWorld, n, diffuse + 0.02);

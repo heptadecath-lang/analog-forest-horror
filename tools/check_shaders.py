@@ -32,4 +32,15 @@ with tempfile.TemporaryDirectory() as d:
                 print(f"FAIL {tag}\n{r.stdout}{r.stderr}")
             else:
                 print(f"ok   {tag}")
+    # FX module (fire, smoke, heat haze) builds its own programs outside Shaders.kt
+    fx = open(os.path.join(ROOT, "FxShaders.kt"), encoding="utf-8").read()
+    for name, code in re.findall(r'const val (\w+) = """(.*?)"""', fx, re.S):
+        path = os.path.join(d, f"fx_{name}.{'vert' if name.endswith('VS') else 'frag'}")
+        open(path, "w").write(code)
+        r = subprocess.run(["glslangValidator", path], capture_output=True, text=True)
+        if r.returncode != 0:
+            failed += 1
+            print(f"FAIL {name}\n{r.stdout}{r.stderr}")
+        else:
+            print(f"ok   {name}")
 sys.exit(1 if failed else 0)

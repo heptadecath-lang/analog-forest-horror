@@ -156,13 +156,13 @@ class ForestRenderer(private val ctx: Context, private val game: Game) : GLSurfa
      *  centre (vehicle x/z, ~1.9 m up) then translate by ballistic offset. */
     private fun turretMatrix(v: Vehicle): FloatArray {
         val c = cos(v.tAngle); val sn = sin(v.tAngle)
-        val px = v.x; val py = 1.9f; val pz = v.z
+        val py = 1.9f; val pz = v.z
         // R = RotX(angle); M = T(offset+pivot) * R * T(-pivot)
         return floatArrayOf(
             1f, 0f, 0f, 0f,
             0f, c, sn, 0f,
             0f, -sn, c, 0f,
-            v.tx + px,
+            v.tx,
             v.ty + py - (c * py - sn * pz),
             v.tz + pz - (sn * py + c * pz),
             1f,
